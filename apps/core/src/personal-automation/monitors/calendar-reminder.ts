@@ -23,6 +23,14 @@ export interface CalendarReminderInput extends JsonObject {
     readonly includeAllDay?: boolean;
     readonly timeZone?: string;
     readonly maxResults?: number;
+    /** Defaults to true to preserve the existing reminder behavior. */
+    readonly notify?: boolean;
+    /** User-authored action; calendar content never selects an application. */
+    readonly openApplication?: CalendarReminderApplication;
+}
+
+export interface CalendarReminderApplication extends JsonObject {
+    readonly application: string;
 }
 
 export interface CalendarReminderOutput extends JsonObject {
@@ -30,12 +38,24 @@ export interface CalendarReminderOutput extends JsonObject {
     readonly checked: number;
     readonly matched: number;
     readonly notified: number;
+    readonly applicationCommandsAccepted?: number;
 }
+
+export interface CalendarApplicationLaunchResult {
+    readonly success: boolean;
+    readonly message: string;
+}
+
+export type CalendarApplicationLauncher = (
+    application: string,
+    signal?: AbortSignal,
+) => Promise<CalendarApplicationLaunchResult>;
 
 export interface CalendarReminderFactoryOptions {
     readonly calendar: CalendarProvider;
     readonly notifications: NotificationPublisher;
     readonly state: MonitorStateStore;
+    readonly openApplication?: CalendarApplicationLauncher;
     readonly now?: () => Date;
 }
 
@@ -81,31 +101,64 @@ export function createCalendarReminderAction(
                 const stateId = calendarStateId();
                 let seen = await loadSeen(options.state, stateId);
                 let notified = 0;
+                let applicationCommandsAccepted = 0;
 
                 for (const event of matching) {
                     context.signal?.throwIfAborted();
-                    const seenKey = eventSeenKey(event, input.leadMinutes);
+                    const seenKey = eventSeenKey(event, input);
                     if (seen.has(seenKey)) continue;
 
-                    await options.notifications.publish({
-                        title: "Lembrete de calendário",
-                        message: calendarNotificationMessage(event, scanStartedAt),
-                        source: options.calendar.id,
-                        priority: "high",
-                        trust: "untrusted-derived",
-                        dedupeKey: `calendar-reminder:${seenKey}`,
-                        metadata: {
-                            reminderId: input.reminderId,
-                            eventId: event.id,
-                            calendarId: event.calendarId,
-                            eventStart: event.start.iso,
-                            leadMinutes: input.leadMinutes,
-                        },
-                    }, { signal: context.signal });
+                    if (!input.openApplication) {
+                        await publishReminder(options, input, event, scanStartedAt, seenKey, context.signal);
+                        seen = await rememberSeen(options.state, stateId, seen, seenKey, now());
+                        notified += 1;
+                        continue;
+                    }
 
-                    // Persist only after successful publication.
+                    const notificationKey = `${seenKey}:notification`;
+                    if (input.notify !== false && !seen.has(notificationKey)) {
+                        await publishReminder(
+                            options,
+                            input,
+                            event,
+                            scanStartedAt,
+                            seenKey,
+                            context.signal,
+                        );
+                        seen = await rememberSeen(
+                            options.state,
+                            stateId,
+                            seen,
+                            notificationKey,
+                            now(),
+                        );
+                        notified += 1;
+                    }
+
+                    const applicationKey = `${seenKey}:application`;
+                    if (!seen.has(applicationKey)) {
+                        if (!options.openApplication) {
+                            throw new Error(
+                                "O executor de aplicativos não está disponível para este lembrete.",
+                            );
+                        }
+                        const result = await options.openApplication(
+                            input.openApplication.application,
+                            context.signal,
+                        );
+                        context.signal?.throwIfAborted();
+                        if (!result.success) throw new Error(result.message);
+                        seen = await rememberSeen(
+                            options.state,
+                            stateId,
+                            seen,
+                            applicationKey,
+                            now(),
+                        );
+                        applicationCommandsAccepted += 1;
+                    }
+
                     seen = await rememberSeen(options.state, stateId, seen, seenKey, now());
-                    notified += 1;
                 }
 
                 return {
@@ -113,6 +166,7 @@ export function createCalendarReminderAction(
                     checked: page.items.length,
                     matched: matching.length,
                     notified,
+                    ...(input.openApplication ? { applicationCommandsAccepted } : {}),
                 };
             },
             context.signal,
@@ -120,10 +174,38 @@ export function createCalendarReminderAction(
     };
 }
 
-function eventSeenKey(event: CalendarEvent, leadMinutes: number): string {
+async function publishReminder(
+    options: CalendarReminderFactoryOptions,
+    input: CalendarReminderInput,
+    event: CalendarEvent,
+    scanStartedAt: Date,
+    seenKey: string,
+    signal?: AbortSignal,
+): Promise<void> {
+    await options.notifications.publish({
+        title: "Lembrete de calendário",
+        message: calendarNotificationMessage(event, scanStartedAt),
+        source: options.calendar.id,
+        priority: "high",
+        trust: "untrusted-derived",
+        dedupeKey: `calendar-reminder:${seenKey}`,
+        metadata: {
+            reminderId: input.reminderId,
+            eventId: event.id,
+            calendarId: event.calendarId,
+            eventStart: event.start.iso,
+            leadMinutes: input.leadMinutes,
+        },
+    }, { signal });
+}
+
+function eventSeenKey(event: CalendarEvent, input: CalendarReminderInput): string {
     // IDs de eventos não são garantidos como globais entre calendários.
     // Sem calendarId, duas agendas poderiam suprimir lembretes uma da outra.
-    return `${event.calendarId}:${event.id}:${event.start.iso}:${leadMinutes}`;
+    const base = `${event.calendarId}:${event.id}:${event.start.iso}:${input.leadMinutes}`;
+    const application = normalizeApplication(input.openApplication?.application);
+    if (!application) return base;
+    return `${base}:open:${application}:notify:${input.notify === false ? "0" : "1"}`;
 }
 
 function calendarNotificationMessage(event: CalendarEvent, now: Date): string {
@@ -151,6 +233,12 @@ function validateCalendarReminderInput(input: CalendarReminderInput): void {
     )) {
         throw new RangeError("maxResults deve estar entre 1 e 100.");
     }
+    if (input.notify !== undefined && typeof input.notify !== "boolean") {
+        throw new TypeError("notify deve ser booleano.");
+    }
+    if (input.openApplication && !input.openApplication.application?.trim()) {
+        throw new TypeError("openApplication.application é obrigatório.");
+    }
 }
 
 function calendarStateId(): string {
@@ -162,6 +250,14 @@ function calendarStateId(): string {
 function clean(value: string | undefined): string | undefined {
     const cleaned = value?.trim();
     return cleaned || undefined;
+}
+
+function normalizeApplication(value: string | undefined): string | undefined {
+    const cleaned = clean(value);
+    return cleaned
+        ?.normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLocaleLowerCase("pt-BR");
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {

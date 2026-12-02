@@ -18,6 +18,7 @@ import {
 } from "../personal-automation/index.ts";
 import { AutomationEngine } from "./automation-engine.ts";
 import type { Job, JsonValue } from "./types.ts";
+import { cancelLocalReminderTool, createLocalReminderTool, LOCAL_REMINDER_ACTION, registerLocalReminderDelivery } from "../personal-automation/local-reminder.ts";
 
 const defaultTimezone = process.env.ULTRON_TIMEZONE?.trim()
     || "America/Sao_Paulo";
@@ -48,8 +49,16 @@ export function registerToolActions(): void {
     if (toolsRegistered) return;
 
     registerAutomationTools(ultronToolRegistry, automationEngine);
+    registerLocalReminderDelivery(automationEngine, notificationCenter);
+    if (!ultronToolRegistry.has("automation.createLocalReminder")) {
+        ultronToolRegistry.register(createLocalReminderTool(automationEngine));
+    }
+    if (!ultronToolRegistry.has("automation.cancelLocalReminder")) {
+        ultronToolRegistry.register(cancelLocalReminderTool(automationEngine));
+    }
     const providerAvailability = {
         mail: Boolean(personalProviderRuntime?.mail),
+        tasks: Boolean(personalProviderRuntime?.tasks),
         calendar: Boolean(personalProviderRuntime?.calendar),
         message: personalProviderRuntime?.configurationMessage,
     };
@@ -86,6 +95,7 @@ export function registerToolActions(): void {
     if (personalProviderRuntime?.mail) {
         const action = createMailWatchAction({
             mail: personalProviderRuntime.mail,
+            tasks: personalProviderRuntime.tasks,
             notifications: notificationCenter,
             state: monitorState,
         });
@@ -101,6 +111,14 @@ export function registerToolActions(): void {
             calendar: personalProviderRuntime.calendar,
             notifications: notificationCenter,
             state: monitorState,
+            openApplication: async (application, signal) => {
+                const result = await ultronToolRegistry.execute(
+                    "open_application",
+                    { application },
+                    { signal },
+                );
+                return { success: result.success, message: result.message };
+            },
         });
         if (!automationEngine.actions.has(action.type)) {
             automationEngine.actions.register(action.type, action.execute);
@@ -152,7 +170,7 @@ function toJsonValue(value: unknown): JsonValue {
 // Explicitly reviewed operations only: a category/capability named "read" can
 // still open apps, change cwd or publish notifications in existing tools.
 const READ_ONLY_ACTIONS = new Set([
-    "get_current_time", "get_current_directory", "list_directory", "find_directory", "find_file",
+    "get_current_time", "get_current_directory", "list_directory", "find_directory", "find_file", "list_home_devices",
     "mail.list", "mail.search", "mail.read", "mail.thread", "mail.summarize",
     "task.list", "task.search", "task.get",
     "calendar.list", "calendar.search", "calendar.checkConflicts", "notification.list",
@@ -165,6 +183,7 @@ export function canRetryAutomationJob(job: Job): boolean {
         const input = action.input && typeof action.input === "object" && !Array.isArray(action.input)
             ? action.input : undefined;
         if (!input) return false;
+        if (action.type === LOCAL_REMINDER_ACTION) return typeof input.message === "string";
         if (["control_light", "control_tv", "control_home_device"].includes(action.type)) {
             return input.action === "status";
         }

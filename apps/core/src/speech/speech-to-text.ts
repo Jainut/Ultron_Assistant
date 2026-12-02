@@ -289,7 +289,6 @@ export class SpeechToTextService {
     private listenController: AbortController | null = null;
     private removeListenAbort: (() => void) | null = null;
     private activeTranscription: { generation: number; listenId: number; path: string } | null = null;
-    private readonly recentTranscriptions: string[] = [];
     private speechEndDelivered = false;
 
 
@@ -873,15 +872,12 @@ export class SpeechToTextService {
                 "true"
             );
 
-            form.append(
-                "prompt",
-                [
-                    ...runtimeConfig.whisperTerms,
-                    ...this.recentTranscriptions.slice(-2),
-                ].join(", "),
-            );
-
-            form.append("carry_initial_prompt", "true");
+            // Each capture is a separate utterance. Feeding recognition output
+            // back into Whisper reinforces previous mistakes and playback echo.
+            if (runtimeConfig.whisperTerms.length > 0) {
+                form.append("prompt", runtimeConfig.whisperTerms.join(", "));
+                form.append("carry_initial_prompt", "true");
+            }
 
 
             const response = await perf.measure(
@@ -913,8 +909,6 @@ export class SpeechToTextService {
             const transcription = text.trim();
 
             if (transcription) {
-                this.recentTranscriptions.push(transcription);
-                if (this.recentTranscriptions.length > 4) this.recentTranscriptions.shift();
                 debugLog(`[STT] "${transcription}"`);
             }
 

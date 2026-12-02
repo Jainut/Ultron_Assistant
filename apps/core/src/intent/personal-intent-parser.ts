@@ -131,9 +131,19 @@ export class PersonalIntentParser {
             && /\b(?:chegar|chegue|receber|receba|vier|entrar)\b/.test(text)
             && /\b(?:email|e-mail)\b/.test(text);
         if (watchesIncomingMail) {
+            const taskRequested = /\b(?:crie|criar|cria|adicione|adicionar|adiciona)\s+(?:uma\s+)?tarefa\b/.test(text);
+            const compositeRuleEndsHere = /\b(?:me\s+)?(?:avisa|avise|avisar|notifica|notifique|notificar)\s*$/.test(text);
+            if (taskRequested && !compositeRuleEndsHere) return null;
+            const createTask = extractEmailWatchTask(source, temporal);
+            if (taskRequested && !createTask) return null;
             return action(
-                "automation.createEmailWatch",
-                extractEmailWatchFilters(source),
+                createTask
+                    ? "automation.createEmailTaskWatch"
+                    : "automation.createEmailWatch",
+                {
+                    ...extractEmailWatchFilters(source),
+                    ...(createTask ? { createTask } : {}),
+                },
                 "automation",
                 0.97,
                 "automation:email-watch",
@@ -141,6 +151,25 @@ export class PersonalIntentParser {
         }
 
         const leadMinutes = extractReminderLeadMinutes(text);
+        const reminderApplication = extractCalendarReminderApplication(source);
+        const nearCalendarEvent = /\b(?:quando|ao)\b[\s\S]{0,48}\b(?:chegar|estiver|ficar)\s+(?:mais\s+)?perto\b[\s\S]{0,40}\b(?:reuniao|evento|compromisso)\b/.test(text);
+        if (
+            reminderApplication
+            && /\b(?:reuniao|reunioes|evento|eventos|compromisso|compromissos)\b/.test(text)
+            && (nearCalendarEvent || (notificationVerb && leadMinutes !== null))
+        ) {
+            return action(
+                "automation.createCalendarAppReminder",
+                {
+                    leadMinutes: leadMinutes ?? 15,
+                    notify: notificationVerb,
+                    openApplication: { application: reminderApplication },
+                },
+                "automation",
+                0.98,
+                "automation:calendar-app-reminder",
+            );
+        }
         if (
             notificationVerb
             && leadMinutes !== null
@@ -519,7 +548,10 @@ function mailSearchInput(
 
 function extractEmailWatchFilters(source: string): Record<string, unknown> {
     const request = source
-        .replace(/[,;]?\s*(?:e\s+)?(?:me\s+)?(?:avisa|avise|avisar|notifica|notifique|notificar).*$/iu, "")
+        .replace(
+            /[,;]?\s*(?:e\s+)?(?:(?:crie|criar|cria|adicione|adicionar|adiciona)\s+(?:uma\s+)?tarefa\b|(?:me\s+)?(?:avisa|avise|avisar|notifica|notifique|notificar)\b)[\s\S]*$/iu,
+            "",
+        )
         .trim();
     const input: Record<string, unknown> = { unreadOnly: true };
     const from = /\b(?:e-?mail)\s+(?:novo\s+)?(?:do|da|de)\s+(.+?)(?=\s+(?:sobre|falando|dizendo|com\s+(?:o\s+)?assunto|que\s+fala)\b|[,;]|$)/iu.exec(request)?.[1];
@@ -530,6 +562,32 @@ function extractEmailWatchFilters(source: string): Record<string, unknown> {
     if (subject) input.subject = cleanQuery(subject);
     else if (query) input.query = cleanQuery(query);
     return input;
+}
+
+function extractEmailWatchTask(
+    source: string,
+    temporal: TemporalResolution | null,
+): Record<string, unknown> | null {
+    const clause = /\b(?:crie|criar|cria|adicione|adicionar|adiciona)\s+(?:uma\s+)?tarefa(?:\s+(?:para|pra|de))?\s+(.+?)(?=[,;]?\s+(?:e\s+)?(?:me\s+)?(?:avisa|avise|avisar|notifica|notifique|notificar)\b|$)/iu.exec(source)?.[1];
+    if (!clause) return null;
+
+    const taskHasTemporalExpression = temporal?.matchedText.some(part => (
+        foldAccents(clause).includes(foldAccents(part).trim())
+    )) ?? false;
+    const title = cleanTitle(stripTemporalExpression(
+        clause,
+        taskHasTemporalExpression ? temporal : null,
+    ));
+    if (!hasMeaningfulTitle(title)) return null;
+
+    return {
+        title: sentenceCase(title),
+        ...(taskHasTemporalExpression && temporal ? {
+            due: temporal.instantIso ?? temporal.range.startIso,
+            timeZone: temporal.timeZone,
+            allDay: temporal.allDay,
+        } : {}),
+    };
 }
 
 function extractReminderLeadMinutes(text: string): number | null {
@@ -551,6 +609,20 @@ function extractReminderLeadMinutes(text: string): number | null {
     const amount = /^\d+$/.test(match[1]) ? Number(match[1]) : words[match[1]];
     if (!Number.isFinite(amount) || amount <= 0) return null;
     return match[2].startsWith("hora") ? amount * 60 : amount;
+}
+
+function extractCalendarReminderApplication(source: string): string | null {
+    const match = /\b(?:abre|abra|abrir)\s+(?:(?:o|a)\s+)?(?:(?:aplicativo|app|programa)\s+)?(.+?)\s*$/iu.exec(source);
+    const application = match ? cleanTitle(match[1]) : "";
+    if (!hasMeaningfulTitle(application)) return null;
+    const normalized = normalize(application);
+    if (
+        /^(?:que|do|da)\b/.test(normalized)
+        || /^(?:aplicativo|app|programa)(?:\s+(?:certo|necessario|necessaria))?$/.test(normalized)
+    ) {
+        return null;
+    }
+    return application;
 }
 
 function extractRecurringClock(text: string): string | null {

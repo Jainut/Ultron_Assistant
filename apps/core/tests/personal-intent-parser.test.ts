@@ -292,6 +292,38 @@ test("cria monitor de email com remetente e tema sem chamar provider", () => {
     );
 });
 
+test("compõe monitor de email com tarefa persistente e prazo absoluto", () => {
+    assert.deepEqual(
+        parser().parse(
+            "Quando chegar um email do GitHub sobre workflow falhando, crie uma tarefa para verificar o workflow amanhã e me avisa.",
+        ),
+        {
+            name: "automation.createEmailTaskWatch",
+            input: {
+                unreadOnly: true,
+                from: "GitHub",
+                query: "workflow falhando",
+                createTask: {
+                    title: "Verificar o workflow",
+                    due: "2026-08-21T03:00:00.000Z",
+                    timeZone: "America/Sao_Paulo",
+                    allDay: true,
+                },
+            },
+            category: "automation",
+            confidence: 0.97,
+            serialKey: "automation:email-watch",
+        },
+    );
+});
+
+test("não cria monitor parcial quando a tarefa composta não possui título", () => {
+    assert.equal(
+        parser().parse("Quando chegar um email do GitHub, crie uma tarefa e me avisa."),
+        null,
+    );
+});
+
 test("referência contextual cria monitor da thread ativa", () => {
     const context: OperationalContextSnapshot = {
         activeEmail: {
@@ -318,6 +350,43 @@ test("cria lembrete recorrente antes das reuniões", () => {
         confidence: 0.99,
         serialKey: "automation:calendar-reminder",
     });
+});
+
+test("cria automação de agenda para aplicativo explicitamente nomeado", () => {
+    assert.deepEqual(
+        parser().parse("Me avisa quinze minutos antes das reuniões e abre o Teams."),
+        {
+            name: "automation.createCalendarAppReminder",
+            input: {
+                leadMinutes: 15,
+                notify: true,
+                openApplication: { application: "Teams" },
+            },
+            category: "automation",
+            confidence: 0.98,
+            serialKey: "automation:calendar-app-reminder",
+        },
+    );
+    assert.deepEqual(
+        parser().parse("Quando chegar perto da reunião, abra o Zoom."),
+        {
+            name: "automation.createCalendarAppReminder",
+            input: {
+                leadMinutes: 15,
+                notify: false,
+                openApplication: { application: "Zoom" },
+            },
+            category: "automation",
+            confidence: 0.98,
+            serialKey: "automation:calendar-app-reminder",
+        },
+    );
+    assert.equal(
+        parser().parse(
+            "Quando chegar perto da reunião, abra o aplicativo que eu vou precisar.",
+        ),
+        null,
+    );
 });
 
 test("agenda briefing diário com horário de parede", () => {

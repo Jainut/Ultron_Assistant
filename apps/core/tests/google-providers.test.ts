@@ -190,6 +190,54 @@ test("Google Calendar detecta conflito antes de criar e exige confirmação para
     assert.equal(requests.at(-1)?.init?.method, "DELETE");
 });
 
+test("Google Calendar torna email para evento idempotente no próprio provider", async () => {
+    const requests: Array<{ url: URL; init?: RequestInit }> = [];
+    let stored: Record<string, unknown> | undefined;
+    let posts = 0;
+    const transport: FetchTransport = async (input, init) => {
+        const url = new URL(input);
+        const method = init?.method ?? "GET";
+        requests.push({ url, init });
+        if (method === "GET" && /\/events\/ultron[0-9a-f]+$/.test(url.pathname)) {
+            return stored ? jsonResponse(stored) : jsonResponse({}, 404);
+        }
+        if (method === "GET" && url.pathname.endsWith("/events")) {
+            return jsonResponse({ items: [] });
+        }
+        if (method === "POST" && url.pathname.endsWith("/events")) {
+            posts += 1;
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            stored = { ...body, status: "confirmed", attendees: [] };
+            return jsonResponse(stored, 201);
+        }
+        throw new Error(`Unexpected Calendar request: ${method} ${url}`);
+    };
+    const calendar = new GoogleCalendarProvider({ oauth, transport, timeZone: "UTC" });
+    const start = providerDateTime("2026-09-21T15:00:00.000Z", "UTC");
+    const end = providerDateTime("2026-09-21T16:00:00.000Z", "UTC");
+    const source = {
+        trust: "untrusted" as const,
+        provider: "google.gmail",
+        type: "email",
+        resourceId: "mail-source-1",
+        threadId: "thread-source-1",
+    };
+
+    const first = await calendar.createEvent({ summary: "Entrevista", start, end, source });
+    const second = await calendar.createEvent({ summary: "Entrevista", start, end, source });
+
+    assert.equal(posts, 1);
+    assert.equal(first.id, second.id);
+    assert.match(first.id, /^ultron[0-9a-f]{64}$/);
+    assert.equal(second.source?.resourceId, "mail-source-1");
+    const posted = stored as {
+        extendedProperties?: { private?: { ultronSource?: string } };
+    };
+    assert.ok(posted.extendedProperties?.private?.ultronSource);
+    assert.equal(JSON.stringify(posted).includes("mail-source-1"), false);
+    assert.equal(requests.filter(request => request.init?.method === "POST").length, 1);
+});
+
 function gmailMessage(): unknown {
     return {
         id: "m1",

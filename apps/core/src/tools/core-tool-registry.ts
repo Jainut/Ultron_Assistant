@@ -21,6 +21,7 @@ import { createNotificationTools } from "./notifications/index.ts";
 import { createDailyBriefingTool } from "../personal-automation/index.ts";
 import { obsidianIndex } from "../memory/runtime.ts";
 import { createObsidianTools } from "./memory/obsidian.tools.ts";
+import { homeInventoryTool } from "./home-inventory.tool.ts";
 
 export let personalProviderRuntime: PersonalProviderRuntime | undefined;
 
@@ -200,6 +201,7 @@ function define<TInput, TData>(
 
 export function createCoreToolRegistry(): ToolRegistry {
     const registry = new ToolRegistry();
+    registry.register(homeInventoryTool());
 
     for (const tool of filesystemTools) registry.register(tool);
     for (const tool of createNotificationTools(notificationCenter) as readonly ToolDefinition<any, any>[]) {

@@ -56,6 +56,13 @@ test("interpreta acender, ascender e apagar sem inverter a lâmpada", () => {
     );
 });
 
+test("entende pedidos naturais de apagar luzes e não inverte a ação", () => {
+    for (const phrase of ["Apaga as luzes.", "Você pode desligar as lâmpadas?", "Apaga a luz azul."]) {
+        assert.deepEqual(parseDirectAutomationCommand(phrase), { name: "control_light", args: { action: "off" } });
+    }
+    assert.equal(parseDirectAutomationCommand("Não precisa apagar as luzes."), null);
+});
+
 test("prepara automações simples localmente sem depender do Ollama", () => {
     assert.deepEqual(
         parseDirectAutomationCommand("Ligue a televisão."),

@@ -25,7 +25,8 @@ export interface CoreSupervisionOptions {
     legacyLightProcess?: boolean;
     discoveryDisabled?: boolean;
     automation: { start(signal?: AbortSignal): Promise<void>; stop(): Promise<void>; isRunning(): boolean };
-    ollamaHealth(signal: AbortSignal): Promise<boolean>;
+    codex?: { health(signal: AbortSignal): Promise<boolean>; stop(): void };
+    ollamaHealth?(signal: AbortSignal): Promise<boolean>;
     providers?: Partial<Record<"gmail" | "google-tasks" | "google-calendar", ManagedProvider>>;
 }
 
@@ -63,14 +64,17 @@ export function createCoreSupervision(options: CoreSupervisionOptions): {
         name: "automation", start: signal => options.automation.start(signal), stop: () => options.automation.stop(),
         health: () => options.automation.isRunning(), policy: { startupTimeoutMs: 15_000, maxRestarts: 2 },
     });
-    supervisor.register({
-        name: "ollama", start: async () => undefined, stop: () => undefined,
-        health: options.ollamaHealth,
-        // Ollama belongs to the user's installation, not this process. Recovery
-        // probes only read its catalog; never start/kill/pull a model here.
-        policy: { healthTimeoutMs: 2_500, maxRestarts: 0, probeWhenFailed: true },
-    });
-    backgroundServices.push("automation", "ollama");
+    backgroundServices.push("automation");
+    const modelHealth = options.codex?.health ?? options.ollamaHealth;
+    if (modelHealth) {
+        const name = options.codex ? "codex" : "ollama";
+        supervisor.register({
+            name, start: async () => undefined, stop: () => options.codex?.stop(),
+            health: modelHealth,
+            policy: { healthTimeoutMs: 9_000, maxRestarts: 0, probeWhenFailed: true },
+        });
+        backgroundServices.push(name);
+    }
     for (const [name, provider] of Object.entries(options.providers ?? {})) {
         if (!provider?.healthCheck) continue;
         supervisor.register({

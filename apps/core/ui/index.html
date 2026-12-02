@@ -3,30 +3,32 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ULTRON // Neural Interface</title>
+    <title>ULTRON // Núcleo</title>
     <link rel="stylesheet" href="/styles.css">
 </head>
 <body data-state="booting" data-connected="false">
     <div class="ambient-field" aria-hidden="true"></div>
 
     <header class="topbar">
-        <div class="brand"><span class="brand-mark" aria-hidden="true">U</span><div>ULTRON<span>PERSONAL INTELLIGENCE</span></div></div>
-        <div class="system-line"><span class="pulse-dot"></span><span id="connection" role="status">CONECTANDO</span><span class="link-label">LOCAL LINK</span></div>
+        <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i></span><div>ULTRON<span>INTERFACE OPERACIONAL</span></div></div>
+        <div class="system-line"><span class="pulse-dot"></span><span id="connection" role="status">CONECTANDO</span><span class="link-label">CANAL LOCAL</span></div>
         <div class="header-end"><span id="date"></span><time id="clock">--:--:--</time></div>
     </header>
 
-    <div class="workspace-heading"><span>NEURAL INTERFACE</span><span>ASSISTENTE PESSOAL <i>/</i> PT-BR</span></div>
+    <div class="workspace-heading"><span>NÚCLEO NEURAL</span><span>TERMINAL DE COMANDO <i>/</i> PT-BR</span></div>
 
     <main class="layout">
         <aside class="telemetry panel" aria-labelledby="telemetry-title">
-            <div class="section-heading"><span class="section-index">01</span><h2 id="telemetry-title">TELEMETRIA</h2></div>
+            <div class="section-heading"><h2 id="telemetry-title">TELEMETRIA</h2></div>
             <p class="panel-caption">Última interação</p>
             <div class="primary-metric"><strong id="action-latency">—</strong><span>até iniciar a ação</span></div>
             <dl class="metrics">
                 <div><dt>Transcrição</dt><dd id="metric-transcription">—</dd></div>
                 <div><dt>Intenção</dt><dd id="metric-intent">—</dd></div>
+                <div><dt>Primeiro texto da IA</dt><dd id="metric-model">—</dd></div>
                 <div><dt>Execução da tool</dt><dd id="metric-tool">—</dd></div>
                 <div><dt>Até começar a falar</dt><dd id="metric-voice">—</dd></div>
+                <div><dt>Do texto à voz</dt><dd id="metric-text-voice">—</dd></div>
             </dl>
             <p class="metric-note" id="metric-note">Aguardando primeira medição.</p>
             <div class="pipeline" aria-label="Etapas da conversa">
@@ -37,25 +39,29 @@
         </aside>
 
         <section class="core-stage" aria-label="Estado do Ultron">
-            <div class="stage-coordinate coordinate-top" aria-hidden="true">U / NEURAL CORE</div>
             <div class="sphere-halo" aria-hidden="true"></div>
             <canvas id="network" aria-hidden="true"></canvas>
             <div class="stage-crosshair crosshair-left" aria-hidden="true"></div>
             <div class="stage-crosshair crosshair-right" aria-hidden="true"></div>
             <div class="core">
+                <div class="sentinel" id="ultron-avatar" aria-hidden="true">
+                    <div class="sentinel-mouth"></div>
+                    <img class="sentinel-face" src="/ultron-head.png" alt="" width="1148" height="1370" decoding="async" draggable="false">
+                    <img class="sentinel-jaw" src="/ultron-head.png" alt="" width="1148" height="1370" decoding="async" draggable="false">
+                </div>
                 <span class="core-label">ULTRON</span>
                 <div class="core-state"><span></span><strong id="state">INICIALIZANDO</strong></div>
             </div>
-            <div class="stage-status"><p id="message" role="status">Inicializando sistemas</p><span>VOICE · CONTEXT · AUTOMATION</span></div>
+            <div class="stage-status"><p id="message" role="status">Inicializando sistemas</p></div>
         </section>
 
         <aside class="memory panel" aria-labelledby="systems-title">
-            <div class="section-heading"><span class="section-index">02</span><h2 id="systems-title">SAÚDE DOS SERVIÇOS</h2></div>
+            <div class="section-heading"><h2 id="systems-title">SAÚDE DOS SERVIÇOS</h2></div>
             <p class="panel-caption">Estado informado pelo Ultron.</p>
             <div class="service-group"><h3>INTELIGÊNCIA & VOZ</h3><dl class="service-list">
                 <div class="service-row" id="service-stt" data-health="unknown"><dt>Whisper</dt><dd id="health-stt">Sem dados</dd></div>
                 <div class="service-row" id="service-tts" data-health="unknown"><dt>Kokoro</dt><dd id="health-tts">Sem dados</dd></div>
-                <div class="service-row" id="service-ollama" data-health="unknown"><dt>Ollama</dt><dd id="health-ollama">Sem dados</dd></div>
+                <div class="service-row" id="service-codex" data-health="unknown"><dt>Codex</dt><dd id="health-codex">Sem dados</dd></div>
             </dl></div>
             <div class="service-group"><h3>CASA & ROTINAS</h3><dl class="service-list">
                 <div class="service-row" id="service-tuya" data-health="unknown"><dt>Tuya local</dt><dd id="health-tuya">Sem dados</dd></div>
@@ -63,7 +69,7 @@
                 <div class="service-row" id="service-automation" data-health="unknown"><dt>Rotinas</dt><dd id="health-automation">Sem dados</dd></div>
             </dl></div>
             <div class="service-group"><h3>ASSISTÊNCIA PESSOAL</h3><dl class="service-list">
-                <div class="service-row" id="service-gmail" data-health="unknown"><dt>Gmail</dt><dd id="health-gmail">Sem dados</dd></div>
+                <div class="service-row" id="service-gmail" data-health="unknown"><dt>E-mail</dt><dd id="health-gmail">Sem dados</dd></div>
                 <div class="service-row" id="service-google-tasks" data-health="unknown"><dt>Tarefas</dt><dd id="health-google-tasks">Sem dados</dd></div>
                 <div class="service-row" id="service-google-calendar" data-health="unknown"><dt>Agenda</dt><dd id="health-google-calendar">Sem dados</dd></div>
             </dl></div>

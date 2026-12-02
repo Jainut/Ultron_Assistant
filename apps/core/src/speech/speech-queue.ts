@@ -16,6 +16,7 @@ import type { PlaybackReference } from "./playback-reference.ts";
 
 export interface SpeechQueueOptions {
     onSynthesisStart?: () => void;
+    onSynthesisComplete?: () => void;
     onFirstPlayback?: () => void;
     onPlaybackEnd?: () => void;
     /** Executado somente quando o player confirma que o WAV começou. */
@@ -235,6 +236,7 @@ export class SpeechQueue {
                         continue;
                     }
 
+                    this.options.onSynthesisComplete?.();
                     this.audioQueue.push({
                         path: audioPath,
                         generation: requestGeneration,
@@ -336,8 +338,8 @@ export class SpeechQueue {
                         if (!this.firstPlaybackStarted) {
                             this.firstPlaybackStarted = true;
                             this.options.onFirstPlayback?.();
-                            this.speakingAnnounced = true;
                         }
+                        this.speakingAnnounced = true;
 
                         try {
                             this.options.onPlaybackChunkStart?.(

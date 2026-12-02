@@ -6,6 +6,8 @@ import type { SecretStore } from "../../security/secret-store.ts";
 
 export const MICROSOFT_PROVIDER_SCOPES = {
     offlineAccess: "offline_access",
+    mailReadWrite: "Mail.ReadWrite",
+    mailSend: "Mail.Send",
     tasks: "Tasks.ReadWrite",
     calendar: "Calendars.ReadWrite",
 } as const;

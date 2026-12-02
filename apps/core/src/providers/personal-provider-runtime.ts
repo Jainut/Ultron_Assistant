@@ -14,6 +14,7 @@ import {
 import type { MailProvider } from "./mail-provider.ts";
 import {
     MicrosoftCalendarProvider,
+    MicrosoftMailProvider,
     MicrosoftTodoProvider,
     createMicrosoftOAuthClient,
     MICROSOFT_PROVIDER_SCOPES,
@@ -87,7 +88,8 @@ export interface GooglePersonalProviderRuntime extends PersonalProviderRuntime {
  * - ULTRON_MICROSOFT_TOKEN_SECRET_KEY
  * - ULTRON_MICROSOFT_TASK_LIST_ID
  * - ULTRON_MICROSOFT_CALENDAR_ID
- * - ULTRON_TASK_PROVIDER / ULTRON_CALENDAR_PROVIDER (google|microsoft)
+ * - ULTRON_MAIL_PROVIDER / ULTRON_TASK_PROVIDER / ULTRON_CALENDAR_PROVIDER
+ *   (google|microsoft)
  */
 export function createPersonalProviderRuntimeFromEnv(
     options: PersonalProviderRuntimeOptions = {},
@@ -95,6 +97,12 @@ export function createPersonalProviderRuntimeFromEnv(
     const environment = options.environment ?? process.env;
     const googleClientId = environment.ULTRON_GOOGLE_CLIENT_ID?.trim();
     const microsoftClientId = environment.ULTRON_MICROSOFT_CLIENT_ID?.trim();
+    const mailChoice = providerChoice(
+        environment.ULTRON_MAIL_PROVIDER,
+        Boolean(googleClientId),
+        Boolean(microsoftClientId),
+        "google",
+    );
     const taskChoice = providerChoice(
         environment.ULTRON_TASK_PROVIDER,
         Boolean(googleClientId),
@@ -116,14 +124,17 @@ export function createPersonalProviderRuntimeFromEnv(
     let googleOAuth: ReturnType<typeof createGoogleOAuthClient> | undefined;
     let microsoftOAuth: ReturnType<typeof createMicrosoftOAuthClient> | undefined;
 
-    if (googleClientId) {
+    const googleActive = mailChoice === "google"
+        || taskChoice === "google"
+        || calendarChoice === "google";
+    if (googleClientId && googleActive) {
         const timeZone = environment.ULTRON_GOOGLE_TIME_ZONE?.trim()
             || "America/Sao_Paulo";
         const configuredScopes = splitScopes(environment.ULTRON_GOOGLE_SCOPES);
         const scopes = configuredScopes.length > 0
             ? configuredScopes
             : [
-                GOOGLE_PROVIDER_SCOPES.gmailModify,
+                ...(mailChoice === "google" ? [GOOGLE_PROVIDER_SCOPES.gmailModify] : []),
                 ...(taskChoice === "google" ? [GOOGLE_PROVIDER_SCOPES.tasks] : []),
                 ...(calendarChoice === "google" ? [GOOGLE_PROVIDER_SCOPES.calendar] : []),
             ];
@@ -135,13 +146,15 @@ export function createPersonalProviderRuntimeFromEnv(
                 || "google.oauth.tokens",
             transport: options.transport,
         }, getSecretStore());
-        mail = new GmailProvider({
-            oauth: googleOAuth,
-            transport: options.transport,
-            userId: environment.ULTRON_GOOGLE_GMAIL_USER_ID?.trim() || undefined,
-            timeZone,
-        });
-        manager.register(mail);
+        if (mailChoice === "google") {
+            mail = new GmailProvider({
+                oauth: googleOAuth,
+                transport: options.transport,
+                userId: environment.ULTRON_GOOGLE_GMAIL_USER_ID?.trim() || undefined,
+                timeZone,
+            });
+            manager.register(mail);
+        }
         if (taskChoice === "google") {
             tasks = new GoogleTasksProvider({
                 oauth: googleOAuth,
@@ -162,13 +175,21 @@ export function createPersonalProviderRuntimeFromEnv(
         }
     }
 
-    const microsoftActive = taskChoice === "microsoft" || calendarChoice === "microsoft";
+    const microsoftActive = mailChoice === "microsoft"
+        || taskChoice === "microsoft"
+        || calendarChoice === "microsoft";
     if (microsoftClientId && microsoftActive) {
         const timeZone = environment.ULTRON_MICROSOFT_TIME_ZONE?.trim()
             || "America/Sao_Paulo";
         const configuredScopes = splitScopes(environment.ULTRON_MICROSOFT_SCOPES);
         const scopes = [...new Set([
             MICROSOFT_PROVIDER_SCOPES.offlineAccess,
+            ...(mailChoice === "microsoft"
+                ? [
+                    MICROSOFT_PROVIDER_SCOPES.mailReadWrite,
+                    MICROSOFT_PROVIDER_SCOPES.mailSend,
+                ]
+                : []),
             ...(taskChoice === "microsoft" ? [MICROSOFT_PROVIDER_SCOPES.tasks] : []),
             ...(calendarChoice === "microsoft" ? [MICROSOFT_PROVIDER_SCOPES.calendar] : []),
             ...configuredScopes,
@@ -182,6 +203,14 @@ export function createPersonalProviderRuntimeFromEnv(
                 || "microsoft.oauth.tokens",
             transport: options.transport,
         }, getSecretStore());
+        if (mailChoice === "microsoft") {
+            mail = new MicrosoftMailProvider({
+                oauth: microsoftOAuth,
+                transport: options.transport,
+                timeZone,
+            });
+            manager.register(mail);
+        }
         if (taskChoice === "microsoft") {
             tasks = new MicrosoftTodoProvider({
                 oauth: microsoftOAuth,
@@ -218,7 +247,7 @@ export function createPersonalProviderRuntimeFromEnv(
         ...(calendar ? { calendar } : {}),
         manager,
         selections: {
-            ...(mail ? { mail: "google" as const } : {}),
+            ...(mail && mailChoice ? { mail: mailChoice } : {}),
             ...(tasks && taskChoice ? { tasks: taskChoice } : {}),
             ...(calendar && calendarChoice ? { calendar: calendarChoice } : {}),
         },
@@ -236,7 +265,7 @@ export function createPersonalProviderRuntimeFromEnv(
             signal?.throwIfAborted();
             if (!microsoftOAuth) {
                 throw new Error(
-                    "Configure ULTRON_MICROSOFT_CLIENT_ID e selecione Microsoft para To Do ou Calendar.",
+                    "Configure ULTRON_MICROSOFT_CLIENT_ID e selecione Microsoft para Mail, To Do ou Calendar.",
                 );
             }
             return await microsoftOAuth.authorizeInteractive({
@@ -252,13 +281,16 @@ function providerChoice(
     configured: string | undefined,
     googleAvailable: boolean,
     microsoftAvailable: boolean,
+    preferred: PersonalProviderChoice = "microsoft",
 ): PersonalProviderChoice | undefined {
     const requested = configured?.trim().toLocaleLowerCase("en-US");
     if (requested === "google") return googleAvailable ? "google" : undefined;
     if (requested === "microsoft") return microsoftAvailable ? "microsoft" : undefined;
     if (requested) return undefined;
-    if (microsoftAvailable) return "microsoft";
+    if (preferred === "google" && googleAvailable) return "google";
+    if (preferred === "microsoft" && microsoftAvailable) return "microsoft";
     if (googleAvailable) return "google";
+    if (microsoftAvailable) return "microsoft";
     return undefined;
 }
 
@@ -271,6 +303,14 @@ function providerConfigurationMessage(
     googleClientId: string | undefined,
     microsoftClientId: string | undefined,
 ): string | undefined {
+    if (
+        environment.ULTRON_MAIL_PROVIDER?.trim()
+        && !["google", "microsoft"].includes(
+            environment.ULTRON_MAIL_PROVIDER.trim().toLocaleLowerCase("en-US"),
+        )
+    ) {
+        return "ULTRON_MAIL_PROVIDER deve ser google ou microsoft.";
+    }
     if (
         environment.ULTRON_TASK_PROVIDER?.trim()
         && !["google", "microsoft"].includes(
@@ -290,16 +330,17 @@ function providerConfigurationMessage(
     if (!googleClientId && !microsoftClientId) {
         return "Configure ULTRON_GOOGLE_CLIENT_ID ou ULTRON_MICROSOFT_CLIENT_ID para conectar serviços pessoais.";
     }
+    const mailProvider = environment.ULTRON_MAIL_PROVIDER?.trim().toLocaleLowerCase("en-US");
     const taskProvider = environment.ULTRON_TASK_PROVIDER?.trim().toLocaleLowerCase("en-US");
     const calendarProvider = environment.ULTRON_CALENDAR_PROVIDER?.trim().toLocaleLowerCase("en-US");
     if (
-        (taskProvider === "google" || calendarProvider === "google")
+        (mailProvider === "google" || taskProvider === "google" || calendarProvider === "google")
         && !googleClientId
     ) {
         return "O provider Google selecionado não possui ULTRON_GOOGLE_CLIENT_ID configurado.";
     }
     if (
-        (taskProvider === "microsoft" || calendarProvider === "microsoft")
+        (mailProvider === "microsoft" || taskProvider === "microsoft" || calendarProvider === "microsoft")
         && !microsoftClientId
     ) {
         return "O provider Microsoft selecionado não possui ULTRON_MICROSOFT_CLIENT_ID configurado.";

@@ -3,7 +3,7 @@ import { ServiceSupervisor } from "./service-supervisor.ts";
 import { timedServiceOperation } from "./service-lifecycle.ts";
 
 const publicServiceNames = new Set([
-    "stt", "tts", "tuya", "tuya-home", "automation", "ollama", "gmail", "google-tasks", "google-calendar",
+    "stt", "tts", "tuya", "tuya-home", "automation", "codex", "ollama", "gmail", "google-tasks", "google-calendar",
 ]);
 
 export interface PublicServiceHealth {

@@ -478,6 +478,11 @@ function safeSourceUrl(source: ExternalSourceReference): string | undefined {
     if (source.provider === "google.gmail") {
         return `https://mail.google.com/mail/u/0/#all/${encodeURIComponent(source.resourceId)}`;
     }
+    if (source.provider === "microsoft.outlook-mail") {
+        // The exact message identity remains in externalId. This stable URL is
+        // only the safe web target required by Microsoft linked resources.
+        return "https://outlook.office.com/mail/";
+    }
     return undefined;
 }
 

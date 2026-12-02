@@ -1,4 +1,4 @@
-"""Persistent local/cloud transport. The legacy CLI remains available unchanged.
+"""Persistent LAN transport, with an optional cloud compatibility mode.
 
 Requests are serialized by the Node client: at most one is written to stdin.
 Killing this worker cancels blocked I/O, never queues a later device mutation.
@@ -38,6 +38,8 @@ class PersistentLight:
         self.bulb = None
         self.state: dict = {}
         self.retry_local_at = 0.0
+        self.next_discovery_at = 0.0
+        self.address: str | None = None
         self.clock = clock
 
     def close(self):
@@ -47,7 +49,7 @@ class PersistentLight:
 
     def get_bulb(self):
         if self.bulb is None:
-            bulb = light.get_bulb(probe=False)
+            bulb = light.get_bulb(probe=False, address=self.address)
             try:
                 bulb.set_socketPersistent(True)
                 bulb.set_socketTimeout(1.0)
@@ -66,20 +68,43 @@ class PersistentLight:
         action = validate_light(arguments)
         arguments = [action, *arguments[1:]]
         started = self.clock()
-        if os.getenv("ULTRON_TUYA_SKIP_LOCAL") != "1" and started >= self.retry_local_at:
+        cloud_enabled = light.allow_light_cloud()
+        if not cloud_enabled or (os.getenv("ULTRON_TUYA_SKIP_LOCAL") != "1" and started >= self.retry_local_at):
             try:
-                result = self.execute_local(arguments)
+                result = self.execute_with_discovery(arguments)
                 result["transport_ms"] = round((self.clock() - started) * 1000, 3)
                 return result
-            except Exception:
-                # Only idempotent light operations reach this fallback. Never
-                # retry toggles; a partially applied brightness/on/off is safe.
-                self.close()
-                self.state = {}
+            except light.LocalLightError:
+                if not cloud_enabled:
+                    raise
                 self.retry_local_at = self.clock() + 60
         result = light.cloud_fallback(arguments)
         result["transport_ms"] = round((self.clock() - started) * 1000, 3)
         return result
+
+    def execute_with_discovery(self, arguments: list[str]) -> dict:
+        try:
+            return self.execute_local(arguments)
+        except light.LocalLightError:
+            raise
+        except Exception as error:
+            self.close()
+            self.state = {}
+            if self.clock() >= self.next_discovery_at:
+                self.next_discovery_at = self.clock() + 10
+                device = light.configured_local_device()
+                try:
+                    address = light.discover_local_address(device["id"])
+                    if address and address != (self.address or device.get("ip")):
+                        # All accepted actions are idempotent; never retry toggles.
+                        self.address = address
+                        return self.execute_local(arguments)
+                except Exception:
+                    self.close()
+                    self.state = {}
+            raise light.LocalLightError(
+                "A lâmpada não respondeu na rede local. Confira se está energizada e na mesma rede."
+            ) from error
 
     def execute_local(self, arguments: list[str]) -> dict:
         action = arguments[0]
@@ -152,7 +177,8 @@ def run(mode: str) -> None:
                 light.send({**result, "id": request["id"], "type": "result"})
             except Exception as error:
                 # Do not return provider payloads, signed URLs, keys or tokens.
-                message = ("Ação ou argumentos Tuya inválidos." if isinstance(error, (ValueError, IndexError))
+                message = (str(error) if isinstance(error, light.LocalLightError)
+                           else "Ação ou argumentos Tuya inválidos." if isinstance(error, (ValueError, IndexError))
                            else "Falha de comunicação Tuya. Verifique a conexão e a configuração local.")
                 light.send({"id": request.get("id") if isinstance(request, dict) else None,
                             "type": "result", "success": False, "error": message})

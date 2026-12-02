@@ -67,7 +67,7 @@ export function createMicrosoftConnectTool(
     return {
         name: "microsoft.connect",
         aliases: ["connect_microsoft", "provider.connect.microsoft"],
-        description: "Conecta explicitamente Microsoft To Do e Outlook Calendar via OAuth.",
+        description: "Conecta explicitamente Outlook Mail, Microsoft To Do e Outlook Calendar via OAuth.",
         category: "automation",
         inputSchema: {
             type: "object",

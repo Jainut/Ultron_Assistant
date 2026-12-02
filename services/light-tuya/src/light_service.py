@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 import colorsys
 import socket
+from ipaddress import IPv4Address
 
 import tinytuya
 
@@ -17,6 +18,14 @@ DEVICE_FILE = ROOT_DIR / "devices.json"
 CLOUD_FILE = ROOT_DIR / "tinytuya.json"
 
 DEVICE_NAME = "Smart color"
+
+
+class LocalLightError(RuntimeError):
+    """A safe, user-facing diagnostic without credentials or provider payloads."""
+
+
+def allow_light_cloud() -> bool:
+    return os.getenv("ULTRON_LIGHT_TRANSPORT", "").strip().lower() == "auto"
 
 _cloud_instance = None
 _cloud_device_id: str | None = None
@@ -276,13 +285,44 @@ def load_device() -> dict:
     )
 
 
-def get_bulb(probe: bool = True) -> tinytuya.BulbDevice:
-    device = load_device()
+def configured_local_device() -> dict:
+    try:
+        device = load_device()
+        if not device.get("id") or len(str(device.get("key") or "").encode()) != 16:
+            raise ValueError("Incomplete LAN pairing")
+        return device
+    except (OSError, RuntimeError, ValueError, TypeError) as error:
+        raise LocalLightError("Falta a chave de pareamento local da lâmpada. A assinatura Tuya não é necessária, mas a chave do dispositivo é.") from error
+
+
+def discover_local_address(device_id: str) -> str | None:
+    from tinytuya import scanner
+
+    # Listen for this paired device only. Do not poll hosts or use Tuya Cloud.
+    devices = scanner.devices(
+        verbose=False, scantime=4.0, show_timer=False, poll=False,
+        forcescan=False, byID=True, wantids=[device_id], tuyadevices=[],
+    )
+    try:
+        address = IPv4Address(devices[device_id]["ip"])
+        if not address.is_global and not (address.is_loopback or address.is_multicast
+                                          or address.is_unspecified or address.is_reserved):
+            return str(address)
+    except (KeyError, ValueError, TypeError):
+        pass
+    return None
+
+
+def get_bulb(probe: bool = True, *, address: str | None = None) -> tinytuya.BulbDevice:
+    device = configured_local_device()
+    address = address or device.get("ip")
+    if not address:
+        raise ConnectionError("Endereço local da lâmpada indisponível.")
 
     if probe:
         try:
             connection = socket.create_connection(
-                (device["ip"], 6668),
+                (address, 6668),
                 timeout=0.6,
             )
             connection.close()
@@ -293,7 +333,7 @@ def get_bulb(probe: bool = True) -> tinytuya.BulbDevice:
 
     bulb = tinytuya.BulbDevice(
         device["id"],
-        device["ip"],
+        address,
         device["key"],
     )
 
@@ -574,6 +614,13 @@ if __name__ == "__main__":
         main()
 
     except Exception as local_error:
+        if not allow_light_cloud():
+            send({
+                "success": False,
+                "error": str(local_error) if isinstance(local_error, LocalLightError)
+                else "A lâmpada não respondeu na rede local. Confira se está energizada e na mesma rede.",
+            })
+            raise SystemExit(1)
         try:
             fallback_result = cloud_fallback(
                 sys.argv[1:]

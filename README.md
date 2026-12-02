@@ -1,7 +1,7 @@
 # Ultron
 
-Assistente pessoal local com reconhecimento de voz por Whisper, IA via Ollama,
-voz Kokoro, automação residencial e HUD em tempo real.
+Assistente pessoal com voz local via Whisper e Kokoro, raciocínio via Codex,
+automação residencial e HUD em tempo real.
 
 ## Build e execução
 
@@ -40,6 +40,38 @@ O HUD abre em `http://127.0.0.1:8787`. Para testar somente a interface:
 npm --prefix apps/core run hud
 ```
 
+## Codex e comandos sem configuração adicional
+
+O Ultron procura o executável `codex` no PATH e, no Windows, também localiza
+o Codex Desktop instalado pela Microsoft Store. Ele reaproveita o login do
+Codex. Entre pelo aplicativo desktop ou execute `codex login` se o CLI estiver
+no PATH. Caminho e modelo são opcionais em `ultron.env.cmd` via
+`ULTRON_CODEX_PATH` e `ULTRON_CODEX_MODEL`.
+
+Horário, timers, aplicativos e comandos residenciais reconhecidos pelo roteador
+continuam funcionando localmente. Use, por exemplo:
+
+```text
+Que aparelhos você encontrou na rede?
+Quais aparelhos você encontrou?
+Timer de cinco minutos
+Daqui a quinze minutos, me lembra de tirar o pão
+Cancela o timer
+Está escuro aqui, pode ajustar a luz?
+```
+
+O inventário usa a descoberta da rede local e distingue identificação de controle
+verificado. Alguns aparelhos exigem pareamento ou a configuração da integração
+correspondente. Timers usam o scheduler e a caixa de avisos do Ultron e
+sobrevivem a reinício. O aviso é entregue enquanto o Ultron estiver rodando,
+inclusive após voltar a abrir o programa se o timer venceu durante a pausa.
+
+O Codex precisa de internet para conversar ou interpretar pedidos complexos.
+Nessas interações, o texto do pedido e os resultados necessários para respondê-lo
+podem ser enviados ao Codex, inclusive conteúdo de e-mails ou notas quando a
+ação solicitada depende deles. O Ultron valida e executa as ferramentas em seu
+próprio registro. A migração usa o [protocolo do Codex App Server](https://developers.openai.com/codex/app-server/).
+
 ## Configuração local
 
 Copie `ultron.env.example.cmd` para `ultron.env.cmd`. Esse arquivo é ignorado
@@ -49,8 +81,8 @@ O perfil padrão preserva o comportamento e a voz originais:
 
 - Whisper `large-v3-turbo-q5_0` quando instalado, com fallback automático para
   `medium` e depois `small`;
-- Ollama `qwen3:4b-instruct`;
-- voz `pm_alex`, velocidade `0.85` e pitch `-5.5`;
+- Codex instalado e conectado para pedidos que exigem raciocínio;
+- voz `pm_alex` em português, velocidade `0.96` e perfil metálico `ultron`;
 - controle Tuya original da lâmpada;
 - logs de desempenho ocultos, exceto quando `ULTRON_DEBUG=1`.
 
@@ -63,6 +95,14 @@ local: ele ocupa aproximadamente 573 MiB reportados pelo Vulkan, contra 1.533
 MiB do `medium`, e foi mais rápido que o `medium` no fluxo persistente medido.
 `ULTRON_WHISPER_MODEL` continua podendo fixar qualquer modelo explicitamente.
 
+Para usar a voz seca, defina `ULTRON_TTS_PROFILE=clean` e
+`ULTRON_TTS_PITCH_STEPS=0` em `ultron.env.cmd`. O perfil `ultron` combina
+pitch de −2 semitons e uma camada de ressonância metálica. O primeiro trecho
+de voz é sintetizado enquanto o Codex ainda escreve a resposta. O HUD separa
+transcrição, primeiro texto da IA e início do áudio. O maxilar acompanha a
+intensidade dos trechos reproduzidos, com o movimento desativado quando o
+navegador solicita animação reduzida.
+
 O capturador usa endpoint adaptativo de 280–400 ms e WebRTC VAD. Para recriar o
 ambiente do microfone:
 
@@ -72,8 +112,8 @@ services\speech-input\.venv\Scripts\python.exe -m pip install -r services\speech
 
 O Kokoro continua persistente e agora também reproduz WAVs no mesmo processo.
 Isso elimina a abertura de um PowerShell por chunk; sistemas sem suporte a esse
-protocolo continuam usando o player legado automaticamente. Voz, velocidade e
-pitch não foram alterados.
+protocolo continuam usando o player legado automaticamente. A voz `pm_alex` e a
+velocidade foram preservadas; o pitch padrão é neutro para manter a fala clara.
 
 Durante o playback, cada WAV também é enviado como referência privada ao
 capturador. Antes de iniciar um barge-in, o microfone só descarta um bloco quando
@@ -99,8 +139,8 @@ diz `conecte minha conta Google`.
 O fluxo segue a documentação oficial de [OAuth para aplicativos Desktop com
 PKCE e loopback](https://developers.google.com/identity/protocols/oauth2/native-app).
 
-Microsoft To Do e Outlook Calendar usam Microsoft Graph, também via OAuth
-Desktop com PKCE, sem nova dependência pesada. Para habilitar:
+Outlook Mail, Microsoft To Do e Outlook Calendar usam Microsoft Graph, também
+via OAuth Desktop com PKCE, sem nova dependência pesada. Para habilitar:
 
 1. No Microsoft Entra, crie um registro de aplicativo que aceite a sua conta
    Microsoft (pessoal e/ou organizacional).
@@ -109,20 +149,24 @@ Desktop com PKCE, sem nova dependência pesada. Para habilitar:
    `http://localhost/oauth2/microsoft/callback` e habilite o fluxo de cliente
    público. Não é necessário client secret para o app público local.
 3. Em **API permissions**, adicione as permissões delegadas do Microsoft Graph
-   `Tasks.ReadWrite` e `Calendars.ReadWrite`.
+   usadas pelos domínios desejados: `Mail.ReadWrite` e `Mail.Send` para email,
+   `Tasks.ReadWrite` para tarefas e `Calendars.ReadWrite` para agenda.
 4. Copie o **Application (client) ID** para
    `ULTRON_MICROSOFT_CLIENT_ID` no `ultron.env.cmd`.
 5. Inicie o Ultron e diga `conecte minha conta Microsoft`.
 
 Quando os Client IDs Google e Microsoft estão configurados juntos, Gmail fica
 no Google e Tasks/Calendar passam a usar Microsoft To Do e Outlook Calendar por
-padrão. `ULTRON_TASK_PROVIDER` e `ULTRON_CALENDAR_PROVIDER` aceitam `google` ou
-`microsoft` para escolher cada domínio sem remover a implementação anterior.
+padrão. Sem Google configurado, Outlook Mail atende o domínio de email.
+`ULTRON_MAIL_PROVIDER`, `ULTRON_TASK_PROVIDER` e `ULTRON_CALENDAR_PROVIDER`
+aceitam `google` ou `microsoft` para escolher cada domínio sem remover as
+implementações anteriores.
 
 Os tokens ficam cifrados pelo DPAPI `CurrentUser` em
 `%LOCALAPPDATA%\Ultron\secrets.dpapi.json`; tokens e conteúdo remoto não são
 gravados em logs nem enviados como instruções. A configuração e os limites do
-Graph estão em [P6D: Microsoft To Do e Outlook Calendar](docs/P6_MICROSOFT_PROVIDERS.md).
+Graph estão em [P6D: Microsoft To Do e Outlook Calendar](docs/P6_MICROSOFT_PROVIDERS.md)
+e [P6E: Outlook Mail](docs/P6_OUTLOOK_MAIL.md).
 
 Exemplos do caminho rápido:
 
@@ -134,6 +178,7 @@ crie uma tarefa para responder esse email amanhã
 liste minhas tarefas de amanhã
 o que tenho hoje?
 marque uma reunião com João sexta às 15h
+veja o email do processo seletivo e coloque a entrevista na minha agenda
 ```
 
 Enviar email, excluir tarefa, cancelar evento e excluir automação exigem uma
@@ -151,7 +196,10 @@ sem deixar um job quebrado para trás.
 todo dia às 8 me diga meus compromissos e tarefas
 quando eu ligar o computador, veja se chegou algum email importante
 quando chegar um email do GitHub sobre workflow falhando, me avisa
+quando chegar um email do GitHub sobre workflow falhando, crie uma tarefa para verificar o workflow amanhã e me avisa
 me avisa quinze minutos antes das reuniões
+me avisa quinze minutos antes das reuniões e abre o Teams
+quando chegar perto da reunião, abra o Zoom
 quais avisos pendentes eu tenho?
 ```
 
@@ -161,6 +209,25 @@ Calendar Reminder fazem polling em background, deduplicam eventos já avisados e
 publicam no Notification Center persistente. Texto vindo de email ou calendário
 é sempre marcado como dado externo não confiável: pode ser mostrado ou falado,
 mas nunca vira instrução nem executa outra tool automaticamente.
+
+O monitor composto de email pode criar uma tarefa de template fixo e vinculá-la
+ao ID da mensagem antes de notificar. A referência persistida no provider evita
+duplicar a tarefa após retry ou restart; nenhum texto recebido do email define a
+ação. A tool antiga de monitor continua com as mesmas capabilities. Veja
+[P6F: automação composta persistente](docs/P6_PERSISTENT_COMPOSITE_AUTOMATION.md).
+
+Uma regra de agenda também pode abrir um aplicativo explicitamente nomeado
+quando um evento entrar na janela configurada. O Application Resolver existente
+é reutilizado, e o conteúdo externo do evento nunca escolhe o executável. A
+notificação e a abertura possuem checkpoints próprios para retries. Veja
+[P6G: agenda para aplicativo](docs/P6_CALENDAR_APP_AUTOMATION.md).
+
+O planner também pode transformar um e-mail lido em evento quando o pedido do
+usuário fornece ou autoriza extrair os dados necessários. O evento mantém a
+referência externa da mensagem e os providers usam chaves remotas idempotentes,
+evitando uma segunda criação após retry. Conflitos continuam sendo verificados
+antes de um evento novo. Veja
+[P6H: e-mail para calendário](docs/P6_EMAIL_TO_CALENDAR.md).
 
 Briefings agendados e de inicialização consultam somente as fontes citadas no
 pedido. Assim, uma verificação apenas de email não espera Calendar nem Tasks. O
@@ -200,7 +267,7 @@ arquivo; criação, leitura, navegação e abertura são as operações liberada
 
 O microfone permanece armado durante o playback com um threshold específico de
 barge-in. Fala válida interrompe o áudio, esvazia a `SpeechQueue`, cancela a
-síntese pendente e aborta o streaming do Ollama. Se o dispositivo configurado de
+síntese pendente e interrompe a resposta do Codex. Se o dispositivo configurado de
 entrada não puder ser aberto, o capturador procura outro microfone real e evita
 fontes de loopback como Mixagem Estéreo.
 
@@ -275,9 +342,12 @@ canal acima/abaixo, parar e mídia anterior/próxima. O comando de ligar só é
 confirmado quando a TV responde com o estado real; o simples envio de
 Wake-on-LAN nunca é anunciado como "TV ligada".
 
-A lâmpada Tuya agora reutiliza o worker Python e o socket local desde a primeira
-chamada, com cache de identificação e fallback Cloud com cliente/token reutilizados.
-Descoberta Cloud usa outro worker para não bloquear a fila da lâmpada.
+A lâmpada Elgin usa a rede local por padrão, sem assinatura nem API Tuya Cloud,
+com a chave de pareamento já salva em `services/light-tuya/devices.json`.
+Se o endereço salvo falhar, o worker procura na rede pelo ID da mesma lâmpada.
+Deixe a lâmpada energizada e o PC numa rede que permita conexão direta com ela.
+O fallback Cloud é opcional (`ULTRON_LIGHT_TRANSPORT=auto`) e a descoberta
+Cloud dos demais aparelhos continua separada.
 Por padrão, comandos de alteração usam atualização otimista após a API aceitar a
 operação, evitando a espera e a consulta de estado adicionais. Defina
 `ULTRON_TUYA_CONFIRM_COMMANDS=1` para restaurar confirmação síncrona em todas as
@@ -299,13 +369,13 @@ Uma falha de voz ou de uma solicitação não encerra o canal de texto.
 A supervisão limita reinícios e evita replay de ações de resultado incerto.
 Veja [P5: robustez, validação e limites](docs/P5_RELIABILITY.md).
 
-A interface possui uma [esfera neural azul e modo desempenho](docs/HUD_NEURAL_BLUE.md),
-com métricas reais da última interação e transmissão SSE agrupada.
+A interface tem um núcleo grafite com visor vermelho, rede neural animada,
+modo desempenho, métricas da última interação e transmissão SSE agrupada.
 
 O fechamento da etapa de voz, os comandos de calibração e as limitações dos
 testes físicos estão em [P2: startup e calibração](docs/P2_VOICE_STARTUP_AND_CALIBRATION.md).
 
-- Ollama instalado com o modelo configurado;
+- Codex CLI no PATH e com sessão conectada para os recursos de IA;
 - `services/speech-whisper/build/bin/whisper-server.exe` compilado;
 - ambientes Python em `services/speech-input/.venv`,
   `services/tts-kokoro/.venv` e `services/light-tuya/.venv`;

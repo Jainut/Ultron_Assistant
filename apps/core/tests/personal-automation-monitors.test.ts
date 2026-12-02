@@ -34,6 +34,14 @@ import type {
     ProviderRequestContext,
     UserConfirmation,
 } from "../src/providers/provider.ts";
+import type {
+    CreateTaskInput,
+    ListTasksOptions,
+    ProviderTask,
+    SearchTasksOptions,
+    TaskProvider,
+    UpdateTaskInput,
+} from "../src/providers/task-provider.ts";
 import {
     providerDateTime,
     untrustedText,
@@ -119,6 +127,66 @@ class FakeMail implements MailProvider {
     ): Promise<MailSendResult> {
         return { id: "sent", accepted: true };
     }
+}
+
+class FakeTasks implements TaskProvider {
+    readonly id = "fake.tasks";
+    readonly kind = "tasks" as const;
+    readonly displayName = "Fake Tasks";
+    readonly tasks: ProviderTask[] = [];
+    readonly createCalls: CreateTaskInput[] = [];
+    listCalls = 0;
+
+    async listTasks(options: ListTasksOptions = {}): Promise<Page<ProviderTask>> {
+        options.signal?.throwIfAborted();
+        this.listCalls += 1;
+        return { items: this.tasks };
+    }
+
+    async searchTasks(options: SearchTasksOptions): Promise<Page<ProviderTask>> {
+        options.signal?.throwIfAborted();
+        return { items: this.tasks };
+    }
+
+    async getTask(taskId: string): Promise<ProviderTask> {
+        const task = this.tasks.find(item => item.id === taskId);
+        if (!task) throw new Error("not found");
+        return task;
+    }
+
+    async createTask(
+        input: CreateTaskInput,
+        context?: ProviderRequestContext,
+    ): Promise<ProviderTask> {
+        context?.signal?.throwIfAborted();
+        this.createCalls.push(structuredClone(input));
+        const task: ProviderTask = {
+            id: `task-${this.tasks.length + 1}`,
+            listId: input.taskListId ?? "default",
+            title: untrustedText(input.title, this.id, "created", "title"),
+            status: "needsAction",
+            ...(input.notes
+                ? { notes: untrustedText(input.notes, this.id, "created", "notes") }
+                : {}),
+            ...(input.due ? { due: input.due } : {}),
+            ...(input.source ? { source: input.source } : {}),
+        };
+        this.tasks.push(task);
+        return task;
+    }
+
+    async updateTask(
+        taskId: string,
+        _input: UpdateTaskInput,
+    ): Promise<ProviderTask> {
+        return await this.getTask(taskId);
+    }
+
+    async completeTask(taskId: string): Promise<ProviderTask> {
+        return await this.getTask(taskId);
+    }
+
+    async deleteTask(): Promise<void> {}
 }
 
 class FakeCalendar implements CalendarProvider {
@@ -279,6 +347,92 @@ test("seen só é persistido depois de uma publicação bem-sucedida", async () 
     }
 });
 
+test("mail.watch cria tarefa vinculada e não duplica após falha ou restart", async () => {
+    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "ultron-mail-task-watch-"));
+    try {
+        const statePath = path.join(temporaryRoot, "state.json");
+        const mail = new FakeMail();
+        const tasks = new FakeTasks();
+        const notifications = new FakeNotifications();
+        notifications.failNext = true;
+        mail.messages = [mailSummary("workflow-1", "actions@github.com", "Workflow failed", true)];
+        const input = {
+            watchId: "workflow-task",
+            from: "github",
+            createTask: {
+                title: "Verificar workflow",
+                due: "2026-08-21T03:00:00.000Z",
+                timeZone: "America/Sao_Paulo",
+                allDay: true,
+            },
+        };
+        const first = createMailWatchAction({
+            mail,
+            tasks,
+            notifications,
+            state: createMonitorStateStore(statePath),
+        });
+
+        await assert.rejects(
+            Promise.resolve(first.execute(input, actionContext())),
+            /notification unavailable/,
+        );
+        assert.equal(tasks.createCalls.length, 1);
+        assert.equal(tasks.createCalls[0]?.title, "Verificar workflow");
+        assert.equal(tasks.createCalls[0]?.due?.allDay, true);
+        assert.deepEqual(tasks.createCalls[0]?.source, {
+            trust: "untrusted",
+            provider: "fake.mail",
+            type: "email",
+            resourceId: "workflow-1",
+            threadId: "thread-workflow-1",
+        });
+
+        const restarted = createMailWatchAction({
+            mail,
+            tasks,
+            notifications,
+            state: createMonitorStateStore(statePath),
+        });
+        const result = await restarted.execute(input, actionContext());
+        assert.equal(result.tasksCreated, 0);
+        assert.equal(result.notified, 1);
+        assert.equal(tasks.createCalls.length, 1);
+        assert.equal((await restarted.execute(input, actionContext())).notified, 0);
+    } finally {
+        await rm(temporaryRoot, { recursive: true, force: true });
+    }
+});
+
+test("mail.watch consulta deduplicação de Tasks uma vez por lote de emails", async () => {
+    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "ultron-mail-task-batch-"));
+    try {
+        const mail = new FakeMail();
+        const tasks = new FakeTasks();
+        mail.messages = [
+            mailSummary("batch-1", "actions@github.com", "Primeiro workflow", true),
+            mailSummary("batch-2", "actions@github.com", "Segundo workflow", true),
+        ];
+        const action = createMailWatchAction({
+            mail,
+            tasks,
+            notifications: new FakeNotifications(),
+            state: createMonitorStateStore(path.join(temporaryRoot, "state.json")),
+        });
+
+        const result = await action.execute({
+            watchId: "workflow-batch",
+            createTask: { title: "Verificar workflow" },
+        }, actionContext());
+
+        assert.equal(result.tasksCreated, 2);
+        assert.equal(tasks.createCalls.length, 2);
+        assert.equal(tasks.listCalls, 1);
+    } finally {
+        await rm(temporaryRoot, { recursive: true, force: true });
+    }
+});
+
 test("calendar.reminderScan ignora cancelados/all-day e deduplica eventId+start+lead", async () => {
     const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "ultron-calendar-monitor-"));
     try {
@@ -372,6 +526,113 @@ test("calendar.reminderScan não colide eventos com o mesmo ID em calendários d
     }
 });
 
+test("calendar.reminderScan abre app explícito e retoma sem duplicar fases concluídas", async () => {
+    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "ultron-calendar-app-"));
+    try {
+        const statePath = path.join(temporaryRoot, "state.json");
+        const calendar = new FakeCalendar();
+        const notifications = new FakeNotifications();
+        const start = providerDateTime("2026-08-20T15:10:00.000Z", "UTC");
+        const end = providerDateTime("2026-08-20T16:00:00.000Z", "UTC");
+        calendar.events = [calendarEvent("meeting-app", "Reunião externa", start, end)];
+        const launches: string[] = [];
+        let failNext = true;
+        const openApplication = async (application: string) => {
+            launches.push(application);
+            if (failNext) {
+                failNext = false;
+                return { success: false, message: "launcher unavailable" };
+            }
+            return { success: true, message: "accepted" };
+        };
+        const input = {
+            reminderId: "open-zoom",
+            leadMinutes: 15,
+            timeZone: "UTC",
+            notify: true,
+            openApplication: { application: "Zoom" },
+        };
+        const first = createCalendarReminderAction({
+            calendar,
+            notifications,
+            state: createMonitorStateStore(statePath),
+            now: () => FIXED_NOW,
+            openApplication,
+        });
+
+        await assert.rejects(
+            Promise.resolve(first.execute(input, actionContext())),
+            /launcher unavailable/,
+        );
+        assert.equal(notifications.published.length, 1);
+        assert.deepEqual(launches, ["Zoom"]);
+
+        const restarted = createCalendarReminderAction({
+            calendar,
+            notifications,
+            state: createMonitorStateStore(statePath),
+            now: () => FIXED_NOW,
+            openApplication,
+        });
+        const result = await restarted.execute(input, actionContext());
+        assert.equal(result.notified, 0);
+        assert.equal(result.applicationCommandsAccepted, 1);
+        assert.equal(notifications.published.length, 1);
+        assert.deepEqual(launches, ["Zoom", "Zoom"]);
+
+        const completed = await restarted.execute(input, actionContext());
+        assert.equal(completed.applicationCommandsAccepted, 0);
+        assert.deepEqual(launches, ["Zoom", "Zoom"]);
+    } finally {
+        await rm(temporaryRoot, { recursive: true, force: true });
+    }
+});
+
+test("calendar.reminderScan propaga cancelamento para a abertura do aplicativo", async () => {
+    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "ultron-calendar-app-abort-"));
+    try {
+        const calendar = new FakeCalendar();
+        let markLauncherStarted!: () => void;
+        const launcherStarted = new Promise<void>(resolve => {
+            markLauncherStarted = resolve;
+        });
+        calendar.events = [calendarEvent(
+            "meeting-abort",
+            "Reunião",
+            providerDateTime("2026-08-20T15:10:00.000Z", "UTC"),
+            providerDateTime("2026-08-20T16:00:00.000Z", "UTC"),
+        )];
+        const action = createCalendarReminderAction({
+            calendar,
+            notifications: new FakeNotifications(),
+            state: createMonitorStateStore(path.join(temporaryRoot, "state.json")),
+            now: () => FIXED_NOW,
+            openApplication: async (_application, signal) => await new Promise(
+                (_resolve, reject) => {
+                    markLauncherStarted();
+                    signal?.addEventListener("abort", () => reject(
+                        signal.reason ?? new DOMException("Aborted", "AbortError"),
+                    ), { once: true });
+                },
+            ),
+        });
+        const controller = new AbortController();
+        const pending = Promise.resolve(action.execute({
+            reminderId: "open-abort",
+            leadMinutes: 15,
+            timeZone: "UTC",
+            notify: false,
+            openApplication: { application: "Teams" },
+        }, { ...actionContext(), signal: controller.signal }));
+        await launcherStarted;
+        controller.abort(new DOMException("Interrompido", "AbortError"));
+
+        await assert.rejects(pending, (error: Error) => error.name === "AbortError");
+    } finally {
+        await rm(temporaryRoot, { recursive: true, force: true });
+    }
+});
+
 test("AbortSignal cancela provider e não publica notificação", async () => {
     const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "ultron-monitor-abort-"));
     try {
@@ -411,14 +672,28 @@ test("tools criam intervals >=30s com actions persistentes e threadId", async ()
             defaultTimeZone: "UTC",
         });
         const emailTool = tools.find(tool => tool.name === "automation.createEmailWatch")!;
+        const emailTaskTool = tools.find(
+            tool => tool.name === "automation.createEmailTaskWatch",
+        )!;
         const calendarTool = tools.find(
             tool => tool.name === "automation.createCalendarReminder",
         )!;
 
-        await emailTool.execute({
+        assert.deepEqual(emailTool.capabilities, ["automation.write", "mail.read"]);
+        assert.deepEqual(emailTaskTool.capabilities, [
+            "automation.write",
+            "mail.read",
+            "tasks.write",
+        ]);
+        await emailTaskTool.execute({
             name: "Respostas da empresa",
             threadId: "thread-company",
             pollSeconds: 30,
+            createTask: {
+                title: "Responder empresa",
+                due: "2026-08-21T03:00:00.000Z",
+                allDay: true,
+            },
         }, {});
         await calendarTool.execute({
             leadMinutes: 20,
@@ -438,9 +713,12 @@ test("tools criam intervals >=30s com actions persistentes e threadId", async ()
         const emailInput = email.actions[0]!.input as {
             threadId?: string;
             createdAfter?: string;
+            createTask?: { title: string; timeZone?: string };
         };
         assert.equal(emailInput.threadId, "thread-company");
         assert.equal(emailInput.createdAfter, FIXED_NOW.toISOString());
+        assert.equal(emailInput.createTask?.title, "Responder empresa");
+        assert.equal(emailInput.createTask?.timeZone, "UTC");
         assert.equal(
             (email.trigger.config.schedule as { everyMs: number }).everyMs,
             30_000,
@@ -507,6 +785,66 @@ test("tools de monitor são idempotentes sob concorrência sem ocultar parâmetr
         await calendarTool.execute({ leadMinutes: 15, maxResults: 5 }, {});
         assert.equal((await engine.listAutomations()).length, 5);
         assert.equal((await engine.jobs.list()).length, 5);
+    } finally {
+        await rm(temporaryRoot, { recursive: true, force: true });
+    }
+});
+
+test("monitor simples permanece disponível sem Tasks e composição não deixa job quebrado", async () => {
+    const temporaryRoot = await mkdtemp(path.join(os.tmpdir(), "ultron-monitor-capabilities-"));
+    try {
+        const engine = new AutomationEngine({ storageDirectory: temporaryRoot });
+        const tools = createPersonalMonitorTools(engine, {
+            now: () => FIXED_NOW,
+            defaultTimeZone: "UTC",
+            providerAvailability: {
+                mail: true,
+                tasks: false,
+                calendar: true,
+                message: "Tarefas não configuradas.",
+            },
+        });
+        const simple = tools.find(tool => tool.name === "automation.createEmailWatch")!;
+        const composite = tools.find(
+            tool => tool.name === "automation.createEmailTaskWatch",
+        )!;
+        const calendarApp = tools.find(
+            tool => tool.name === "automation.createCalendarAppReminder",
+        )!;
+
+        assert.equal((await simple.execute({ from: "github" }, {})).success, true);
+        const unavailable = await composite.execute({
+            from: "github",
+            createTask: { title: "Verificar workflow" },
+        }, {});
+        assert.equal(unavailable.success, false);
+        assert.equal(unavailable.error?.code, "PROVIDER_NOT_CONFIGURED");
+        assert.deepEqual(calendarApp.capabilities, [
+            "automation.write",
+            "calendar.read",
+            "application.open",
+        ]);
+        assert.equal((await calendarApp.execute({
+            leadMinutes: 10,
+            notify: false,
+            openApplication: { application: "Zoom" },
+        }, {})).success, true);
+        const automations = await engine.listAutomations();
+        assert.equal(automations.length, 2);
+        const calendarAutomation = automations.find(item => (
+            item.actions[0]?.type === "calendar.reminderScan"
+        ));
+        assert.deepEqual(
+            (calendarAutomation?.actions[0]?.input as { openApplication?: unknown })
+                .openApplication,
+            { application: "Zoom" },
+        );
+        await assert.rejects(
+            calendarApp.execute({
+                openApplication: { application: "aplicativo que eu vou precisar" },
+            }, {}),
+            /Nomeie explicitamente/,
+        );
     } finally {
         await rm(temporaryRoot, { recursive: true, force: true });
     }

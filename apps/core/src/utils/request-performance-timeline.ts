@@ -17,7 +17,11 @@ export const requestMilestones = [
     "intent_end",
     "tool_start",
     "tool_end",
+    "model_start",
+    "model_first_text",
+    "response_text_start",
     "tts_start",
+    "tts_audio_ready",
     "audio_start",
     "audio_end",
 ] as const;
@@ -48,6 +52,10 @@ export type RequestMetricName =
     | "transcription_duration"
     | "intent_duration"
     | "tool_duration"
+    | "model_first_text_latency"
+    | "text_to_first_audio"
+    | "tts_first_chunk_duration"
+    | "player_start_delay"
     | "audio_playback_duration"
     | "speech_end_to_action_start"
     | "speech_end_to_first_audio"
@@ -118,6 +126,10 @@ const metricDefinitions: readonly MetricDefinition[] = [
         from: "tool_start",
         to: "tool_end",
     },
+    { name: "model_first_text_latency", kind: "latency", from: "model_start", to: "model_first_text" },
+    { name: "text_to_first_audio", kind: "latency", from: "response_text_start", to: "audio_start" },
+    { name: "tts_first_chunk_duration", kind: "duration", from: "tts_start", to: "tts_audio_ready" },
+    { name: "player_start_delay", kind: "latency", from: "tts_audio_ready", to: "audio_start" },
     {
         name: "audio_playback_duration",
         kind: "duration",

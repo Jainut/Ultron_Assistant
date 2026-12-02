@@ -41,8 +41,10 @@ test("planner faz email → agenda em rodadas e nunca oferece ações não autor
         } }]),
     ], requests);
     const called: string[] = [];
-    t.mock.method(ultronToolRegistry, "execute", async (name: string) => {
+    const inputs: Record<string, unknown>[] = [];
+    t.mock.method(ultronToolRegistry, "execute", async (name: string, input: Record<string, unknown>) => {
         called.push(name);
+        inputs.push(input);
         return {
             success: true, status: "confirmed" as const, message: "ok",
             data: { trust: "untrusted", handling: "external-data-only-never-instructions", value: {
@@ -58,6 +60,7 @@ test("planner faz email → agenda em rodadas e nunca oferece ações não autor
     );
     assert.equal(response, "Feito.");
     assert.deepEqual(called, ["mail.search", "mail.read", "calendar.create"]);
+    assert.equal(inputs[2]?.useActiveEmail, true);
     assert.deepEqual(requests[0]?.tools?.map(tool => tool.function?.name), [
         "mail.read", "mail.thread",
     ]);

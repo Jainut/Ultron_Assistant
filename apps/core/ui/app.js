@@ -7,6 +7,7 @@ const responseElement = document.querySelector("#response");
 const connectionElement = document.querySelector("#connection");
 const performanceButton = document.querySelector("#performance-mode");
 const renderDetail = document.querySelector("#render-detail");
+const avatar = document.querySelector("#ultron-avatar");
 const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 const stateLabels = {
@@ -21,8 +22,10 @@ const metricElements = [
     ["speech_end_to_action_start", document.querySelector("#action-latency")],
     ["transcription_duration", document.querySelector("#metric-transcription")],
     ["intent_duration", document.querySelector("#metric-intent")],
+    ["model_first_text_latency", document.querySelector("#metric-model")],
     ["tool_duration", document.querySelector("#metric-tool")],
     ["speech_end_to_first_audio", document.querySelector("#metric-voice")],
+    ["text_to_first_audio", document.querySelector("#metric-text-voice")],
 ];
 const serviceStateLabels = {
     starting: "Iniciando",
@@ -33,9 +36,9 @@ const serviceStateLabels = {
     stopped: "Parado",
 };
 const serviceElements = [
-    ["stt", "Whisper"], ["tts", "Kokoro"], ["ollama", "Ollama"],
+    ["stt", "Whisper"], ["tts", "Kokoro"], ["codex", "Codex"],
     ["tuya", "Tuya local"], ["tuya-home", "Tuya casa"], ["automation", "Rotinas"],
-    ["gmail", "Gmail"], ["google-tasks", "Tarefas"], ["google-calendar", "Agenda"],
+    ["gmail", "E-mail"], ["google-tasks", "Tarefas"], ["google-calendar", "Agenda"],
 ].map(([name, label]) => ({ name, label, row: document.querySelector("#service-" + name),
     state: document.querySelector("#health-" + name) }));
 const serviceNames = new Set(serviceElements.map(service => service.name));
@@ -72,6 +75,8 @@ let pageActive = true;
 let eventSource = null;
 let reconnectTimer = 0;
 let clockTimer = 0;
+let speechEnvelope = null;
+let lastJawLevel = -1;
 
 function readPerformancePreference() {
     try {
@@ -169,7 +174,34 @@ function updateStateDisplay() {
     setText(stateElement, disconnected ? "SEM CONEXÃO" : stateLabels[currentState]);
     setText(messageElement, disconnected ? "Aguardando conexão com o Ultron..." : currentMessage);
     updateServiceDisplay();
+    paintAvatarJaw();
     requestDraw();
+}
+
+function paintAvatarJaw() {
+    if (!avatar?.style) return;
+    let level = 0;
+    if (speechEnvelope && currentState === "speaking" && connectionStatus === "connected" && !motionPreference.matches) {
+        const position = (Date.now() - speechEnvelope.startedAt) / speechEnvelope.frameMs;
+        const frame = Math.floor(position);
+        if (frame >= 0 && frame < speechEnvelope.levels.length) {
+            const from = speechEnvelope.levels[frame];
+            const to = speechEnvelope.levels[frame + 1] ?? 0;
+            level = Math.round(from + (to - from) * (position - frame));
+        }
+    }
+    if (level === lastJawLevel) return;
+    lastJawLevel = level;
+    avatar.dataset.open = String(level > 3);
+    avatar.style.setProperty("--jaw-travel", (level * .048).toFixed(2) + "%");
+}
+
+function parseSpeechEnvelope(value) {
+    if (!value || !Number.isSafeInteger(value.startedAt)
+        || !Number.isSafeInteger(value.frameMs) || value.frameMs < 15 || value.frameMs > 100
+        || !Array.isArray(value.levels) || !value.levels.length || value.levels.length > 1200
+        || !value.levels.every(level => Number.isInteger(level) && level >= 0 && level <= 100)) return null;
+    return value;
 }
 
 function applySnapshot(snapshot) {
@@ -182,6 +214,7 @@ function applySnapshot(snapshot) {
     if (typeof snapshot.response === "string") updateConversation(responseElement, snapshot.response);
     if (Object.hasOwn(snapshot, "timings")) updateTimings(snapshot.timings);
     if (Object.hasOwn(snapshot, "services")) updateServices(snapshot.services);
+    if (Object.hasOwn(snapshot, "speech")) speechEnvelope = parseSpeechEnvelope(snapshot.speech);
     updateStateDisplay();
 }
 
@@ -189,7 +222,7 @@ function queueSnapshot(snapshot) {
     if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return;
     // Coalesce streaming snapshots; never accumulate a history of DOM updates.
     pendingSnapshot = { ...pendingSnapshot };
-    for (const field of ["state", "message", "transcript", "response", "timings", "services"]) {
+    for (const field of ["state", "message", "transcript", "response", "timings", "services", "speech"]) {
         if (Object.hasOwn(snapshot, field)) pendingSnapshot[field] = snapshot[field];
     }
     if (document.hidden || !pageActive || snapshotFrame) return;
@@ -205,9 +238,11 @@ function setConnection(status) {
     connectionStatus = status;
     if (status !== "connected") {
         currentServices = new Map();
+        speechEnvelope = null;
         // A queued frame from the closed stream must not revive stale "ready"
         // indicators if the next connection is to an older/different backend.
         if (pendingSnapshot) delete pendingSnapshot.services;
+        if (pendingSnapshot) delete pendingSnapshot.speech;
     }
     setText(connectionElement, {
         connecting: "CONECTANDO",
@@ -332,10 +367,10 @@ function createGlowSprite() {
     const paint = sprite.getContext("2d");
     if (!paint) return null;
     const gradient = paint.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gradient.addColorStop(0, "rgba(218, 249, 255, .95)");
-    gradient.addColorStop(.08, "rgba(136, 226, 255, .8)");
-    gradient.addColorStop(.2, "rgba(38, 153, 255, .35)");
-    gradient.addColorStop(1, "rgba(13, 82, 190, 0)");
+    gradient.addColorStop(0, "rgba(255, 233, 212, .95)");
+    gradient.addColorStop(.08, "rgba(255, 123, 87, .8)");
+    gradient.addColorStop(.2, "rgba(252, 44, 36, .35)");
+    gradient.addColorStop(1, "rgba(155, 17, 19, 0)");
     paint.fillStyle = gradient;
     paint.fillRect(0, 0, 64, 64);
     return sprite;
@@ -366,10 +401,10 @@ function resize() {
     glow ||= createGlowSprite();
     const radius = Math.min(width, height) * .355;
     halo = context.createRadialGradient(width * .47, height * .46, radius * .2, width / 2, height / 2, radius * 1.17);
-    halo.addColorStop(0, "rgba(14, 64, 123, .07)");
-    halo.addColorStop(.73, "rgba(14, 71, 135, .02)");
-    halo.addColorStop(.86, "rgba(22, 97, 181, .07)");
-    halo.addColorStop(1, "rgba(8, 48, 96, 0)");
+    halo.addColorStop(0, "rgba(88, 16, 25, .14)");
+    halo.addColorStop(.73, "rgba(121, 17, 26, .06)");
+    halo.addColorStop(.86, "rgba(155, 28, 27, .13)");
+    halo.addColorStop(1, "rgba(100, 12, 18, 0)");
     requestDraw();
 }
 
@@ -396,7 +431,7 @@ function project(points, target, radius, yaw, tilt) {
 
 function drawOrbits(front) {
     context.lineWidth = front ? .85 : .55;
-    context.strokeStyle = front ? "rgba(97, 197, 255, .46)" : "rgba(52, 115, 176, .18)";
+    context.strokeStyle = front ? "rgba(250, 86, 72, .57)" : "rgba(161, 49, 56, .23)";
     context.beginPath();
     for (let ring = 0; ring < projectedOrbits.length; ring += 1) {
         const points = projectedOrbits[ring];
@@ -415,7 +450,7 @@ function drawReticle(radius) {
     const centerX = width / 2;
     const centerY = height / 2;
     context.lineWidth = .6;
-    context.strokeStyle = "rgba(65, 124, 176, .28)";
+    context.strokeStyle = "rgba(194, 83, 77, .33)";
     context.beginPath();
     for (let index = 0; index < 96; index += 1) {
         if (index > 34 && index < 44 || index > 76 && index < 86) continue;
@@ -426,7 +461,7 @@ function drawReticle(radius) {
         context.lineTo(centerX + Math.cos(angle) * outer, centerY + Math.sin(angle) * outer);
     }
     context.stroke();
-    context.strokeStyle = "rgba(69, 166, 245, .34)";
+    context.strokeStyle = "rgba(255, 89, 73, .53)";
     context.lineWidth = 1.2;
     context.beginPath();
     context.arc(centerX, centerY, radius * 1.205, -.87, -.30);
@@ -439,7 +474,7 @@ function drawReticle(radius) {
 function drawEdges() {
     for (let bucket = 0; bucket < 5; bucket += 1) {
         context.lineWidth = .46 + bucket * .09;
-        context.strokeStyle = "rgba(55, 151, 242, " + (.10 + bucket * .068) + ")";
+        context.strokeStyle = "rgba(229, 62, 59, " + (.12 + bucket * .073) + ")";
         context.beginPath();
         for (const edge of graph.edges) {
             const a = projected[edge.a];
@@ -454,7 +489,7 @@ function drawEdges() {
 
 function drawNodes() {
     for (let bucket = 0; bucket < 5; bucket += 1) {
-        context.fillStyle = "rgba(147, 222, 255, " + (.18 + bucket * .16) + ")";
+        context.fillStyle = "rgba(255, 140, 111, " + (.18 + bucket * .16) + ")";
         context.beginPath();
         for (let index = 0; index < projected.length; index += 1) {
             const point = projected[index];
@@ -493,6 +528,7 @@ function drawPulses() {
 }
 
 function renderNetwork(now) {
+    paintAvatarJaw();
     if (!context || !graph || !width || !height) return;
     const started = performance.now();
     const delta = lastFrameTime ? Math.min((now - lastFrameTime) / 1000, .1) : 0;

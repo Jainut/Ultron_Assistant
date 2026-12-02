@@ -66,7 +66,7 @@ class TuyaDaemonTests(unittest.TestCase):
         with patch.object(light, "get_bulb", return_value=bulb) as factory, patch.dict("os.environ", {"ULTRON_TUYA_FAST_CONFIRM": "1", "ULTRON_TUYA_SKIP_LOCAL": "0"}):
             first = transport.execute(["on"])
             second = transport.execute(["brightness", "20"])
-        factory.assert_called_once_with(probe=False)
+        factory.assert_called_once_with(probe=False, address=None)
         self.assertEqual(bulb.detects, 1)
         self.assertEqual(bulb.reads, 0)
         self.assertTrue(bulb.persistent)
@@ -96,7 +96,7 @@ class TuyaDaemonTests(unittest.TestCase):
     def test_failed_local_is_cooled_down_but_can_recover(self):
         clock = [0.0]
         transport = daemon.PersistentLight(clock=lambda: clock[0])
-        with patch.object(light, "get_bulb", side_effect=ConnectionError("offline")) as factory, patch.object(light, "cloud_fallback", return_value={"success": True}) as cloud, patch.dict("os.environ", {"ULTRON_TUYA_SKIP_LOCAL": "0"}):
+        with patch.object(light, "get_bulb", side_effect=ConnectionError("offline")) as factory, patch.object(light, "configured_local_device", return_value={"id": "paired"}), patch.object(light, "discover_local_address", return_value=None), patch.object(light, "cloud_fallback", return_value={"success": True}) as cloud, patch.dict("os.environ", {"ULTRON_LIGHT_TRANSPORT": "auto", "ULTRON_TUYA_SKIP_LOCAL": "0"}):
             transport.execute(["on"])
             transport.execute(["off"])
             self.assertEqual(factory.call_count, 1)
@@ -104,6 +104,24 @@ class TuyaDaemonTests(unittest.TestCase):
             clock[0] = 61
             transport.execute(["on"])
             self.assertEqual(factory.call_count, 2)
+
+    def test_local_recovery_reuses_new_address_without_cloud(self):
+        bulb = FakeBulb()
+        saved = {"id": "paired", "ip": "192.168.1.10"}
+        with patch.dict("os.environ", {"ULTRON_LIGHT_TRANSPORT": "", "ULTRON_TUYA_SKIP_LOCAL": "1"}), patch.object(light, "configured_local_device", return_value=saved), patch.object(light, "get_bulb", side_effect=[ConnectionError("offline"), bulb]) as factory, patch.object(light, "cloud_fallback") as cloud, patch.object(light, "discover_local_address", return_value="192.168.1.20") as scan:
+            transport = daemon.PersistentLight()
+            self.assertEqual(transport.execute(["off"])["transport"], "tuya_local")
+            self.assertEqual(transport.execute(["on"])["transport"], "tuya_local")
+        cloud.assert_not_called()
+        scan.assert_called_once_with("paired")
+        self.assertEqual(factory.call_args.kwargs["address"], "192.168.1.20")
+        self.assertEqual(bulb.commands, ["off", "on"])
+
+    def test_offline_without_cloud(self):
+        with patch.dict("os.environ", {"ULTRON_LIGHT_TRANSPORT": ""}), patch.object(light, "get_bulb", side_effect=ConnectionError("offline")), patch.object(light, "configured_local_device", return_value={"id": "paired"}), patch.object(light, "discover_local_address", return_value=None), patch.object(light, "cloud_fallback") as cloud:
+            with self.assertRaisesRegex(light.LocalLightError, "rede local"):
+                daemon.PersistentLight().execute(["off"])
+        cloud.assert_not_called()
 
     def test_invalid_light_arguments_never_reach_local_or_cloud(self):
         with patch.object(light, "get_bulb") as local, patch.object(light, "cloud_fallback") as cloud:

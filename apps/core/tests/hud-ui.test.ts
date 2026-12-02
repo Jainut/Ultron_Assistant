@@ -21,6 +21,7 @@ class ElementStub {
     height = 0;
     dateTime = "";
     dataset: Record<string, string> = {};
+    style = { setProperty: (name: string, value: string) => this.attributes.set(name, value) };
     attributes = new Map<string, string>();
     listeners = new Map<string, Listener>();
     getContext: (...args: unknown[]) => unknown = () => null;
@@ -154,6 +155,21 @@ test("HUD formats only finite nonnegative measured timings, including zero", () 
     for (const invalid of ["NaN", "Infinity", "-1", "undefined", "null", "'100'"]) {
         assert.equal(hud.evaluate(`formatTiming(${invalid})`), "—");
     }
+});
+
+test("HUD moves the avatar during playback and closes it on interruption or stale audio", () => {
+    const hud = createHarness();
+    hud.streams[0].onopen?.();
+    const avatar = hud.element("#ultron-avatar");
+    hud.snapshot({ state: "speaking", speech: { startedAt: Date.now() - 100, frameMs: 30, levels: Array(30).fill(85) } });
+    hud.frame();
+    assert.equal(avatar.dataset.open, "true");
+    hud.snapshot({ speech: null });
+    hud.frame();
+    assert.equal(avatar.dataset.open, "false");
+    hud.snapshot({ speech: { startedAt: Date.now() - 10_000, frameMs: 30, levels: [85, 85] } });
+    hud.frame();
+    assert.equal(avatar.dataset.open, "false");
 });
 
 test("HUD telemetry updates preserve conversation and state, and empty strings clear text", () => {
@@ -307,7 +323,7 @@ test("HUD legacy/missing health remains unknown instead of inventing ready servi
     hud.streams[0].onopen?.();
     hud.snapshot({ state: "listening", message: "Pronto para ouvir" });
     hud.frame();
-    for (const name of ["stt", "tts", "ollama", "tuya", "tuya-home", "automation", "gmail", "google-tasks", "google-calendar"]) {
+    for (const name of ["stt", "tts", "codex", "tuya", "tuya-home", "automation", "gmail", "google-tasks", "google-calendar"]) {
         assert.equal(hud.element(`#health-${name}`).textContent, "Sem dados");
         assert.equal(hud.element(`#service-${name}`).dataset.health, "unknown");
     }
@@ -318,7 +334,7 @@ test("HUD displays every real service state and only public counters", () => {
     const hud = createHarness();
     hud.streams[0].onopen?.();
     const states = [
-        ["stt", "starting", "Iniciando"], ["tts", "ready", "Pronto"], ["ollama", "degraded", "Limitado"],
+        ["stt", "starting", "Iniciando"], ["tts", "ready", "Pronto"], ["codex", "degraded", "Limitado"],
         ["tuya", "restarting", "Reiniciando"], ["automation", "failed", "Indisponível"], ["gmail", "stopped", "Parado"],
     ];
     hud.snapshot({ state: "speaking", transcript: "oi", response: "Olá", services: states.map(([name, state]) => ({
@@ -350,7 +366,7 @@ test("HUD malformed health clears stale values without rendering arbitrary state
         { name: "tts", state: "__proto__", attempts: 1, restarts: 0 },
         { name: "gmail", state: "ready", attempts: -1, restarts: 0 },
         { name: "<img src=x>", state: "ready", attempts: 1, restarts: 0 },
-        { name: "ollama", state: "ready", attempts: 1 },
+        { name: "codex", state: "ready", attempts: 1 },
     ] });
     assert.doesNotThrow(() => hud.frame());
     assert.equal(hud.evaluate("currentServices.size"), 0);

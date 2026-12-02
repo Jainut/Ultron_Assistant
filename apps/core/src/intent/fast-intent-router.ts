@@ -1,5 +1,5 @@
 import type { ToolResult } from "../../shared/types.ts";
-import type { DirectAutomationCommand } from "../ai/ollama.service.ts";
+import type { DirectAutomationCommand } from "../ai/assistant.service.ts";
 import { fileSystem } from "../filesystem/file-system-service.ts";
 import { operationalContext } from "../context/operational-context.ts";
 import { applicationResolver } from "../system/application-resolver.ts";
@@ -13,6 +13,7 @@ import { parseMemoryIntent } from "./memory-intent-parser.ts";
 import { redactForLog } from "../utils/redaction.ts";
 import { formatToolExecutionResponses } from "../tools/tool-response-formatting.ts";
 import { executeToolPlan, planSerialDependencies } from "../planning/tool-plan-executor.ts";
+import { parseLocalReminder } from "../personal-automation/local-reminder.ts";
 
 type FastAction = {
     name: string;
@@ -198,10 +199,13 @@ export class FastIntentRouter {
         }, context.signal);
         const results = executions.map(execution => execution.result);
         const failures = results.filter(result => !result.success);
-        const needsInterpretation = failures.length === 0 && actions.some(action => (
+        const directList = actions.length === 1
+            && (actions[0].name === "calendar.list" || actions[0].name === "task.list")
+            && results[0]?.success && results[0].speech;
+        const needsInterpretation = !directList && failures.length === 0 && actions.some(action => (
             this.registry.get(action.name)?.responsePolicy?.deterministic !== true
         ));
-        const response = formatToolExecutionResponses(
+        const response = directList || formatToolExecutionResponses(
             this.registry,
             actions.map((action, index) => ({
                 name: action.name,
@@ -234,10 +238,32 @@ export class FastIntentRouter {
     }
 
     private plan(input: string): FastAction[] {
+        const reminder = parseLocalReminder(input);
+        if (reminder) {
+            return [{ name: "automation.createLocalReminder", input: { ...reminder }, category: "automation", confidence: 1 }];
+        }
         // A title may itself contain "e abre ...". Parse the complete explicit
         // note query before generic multi-command splitting to keep it data.
         const memory = parseMemoryIntent(input);
         if (memory) return [memory];
+        // Persistent personal automations can contain conjunctions as part of
+        // one atomic rule (trigger -> task -> notification). Preserve that
+        // contract before the generic multi-command splitter sees "e crie".
+        const personalAutomation = parsePersonalIntent(input, {
+            operationalContext: operationalContext.snapshot(),
+        });
+        if (
+            personalAutomation?.name === "automation.createEmailTaskWatch"
+            || personalAutomation?.name === "automation.createCalendarAppReminder"
+        ) {
+            return [{
+                name: personalAutomation.name,
+                input: personalAutomation.input,
+                category: personalAutomation.category,
+                serialKey: personalAutomation.serialKey,
+                confidence: personalAutomation.confidence,
+            }];
+        }
         const parts = splitCommands(input);
         const actions: FastAction[] = [];
         let plannedDevice = this.lastDevice;
@@ -245,6 +271,14 @@ export class FastIntentRouter {
         for (const originalPart of parts) {
             const part = originalPart.replace(/^\s*(?:ultron[, ]*)/i, "").trim();
             const text = normalize(part);
+            if (/^(?:cancela|cancele|cancelar) (?:o )?(?:meu )?(?:timer|temporizador|lembrete local)$/.test(text)) {
+                actions.push({ name: "automation.cancelLocalReminder", input: {}, category: "automation", confidence: 1 });
+                continue;
+            }
+            if (/^(?:(?:lista|liste|mostra|mostre|quais sao|quais|que) (?:os |meus |as minhas )?(?:aparelhos|dispositivos)(?: da casa| na rede| conectados| voce encontrou(?: na rede)?)?|o que voce encontrou na rede)$/.test(text)) {
+                actions.push({ name: "list_home_devices", input: {}, category: "smart-home", confidence: 1 });
+                continue;
+            }
             const pairingCode = /^(?:(?:o )?(?:codigo|pin)\b|[0-9][0-9\s-]{5,})/.test(text)
                 ? extractTelevisionPairingCode(text)
                 : null;

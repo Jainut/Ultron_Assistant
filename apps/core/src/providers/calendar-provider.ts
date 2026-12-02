@@ -4,6 +4,7 @@ import type {
     UserConfirmation,
 } from "./provider.ts";
 import type {
+    ExternalSourceReference,
     Page,
     ProviderDateTime,
     UntrustedExternalText,
@@ -27,6 +28,8 @@ export interface CalendarEvent {
     readonly attendees: readonly CalendarAttendee[];
     readonly htmlLink?: UntrustedExternalText;
     readonly recurringEventId?: string;
+    /** External origin is metadata only and never grants permission to execute actions. */
+    readonly source?: ExternalSourceReference;
 }
 
 export interface ListCalendarEventsOptions extends ProviderRequestContext {
@@ -53,6 +56,8 @@ export interface CreateCalendarEventInput {
     /** Defaults to true; set allowConflicts only after an explicit decision. */
     readonly checkConflicts?: boolean;
     readonly allowConflicts?: boolean;
+    /** Enables provider-level idempotency for derived events such as email -> calendar. */
+    readonly source?: ExternalSourceReference;
 }
 
 export interface UpdateCalendarEventInput {

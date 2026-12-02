@@ -28,6 +28,19 @@ test("executa horário pelo caminho rápido sem consultar a LLM", async () => {
     assert.equal(result?.results[0]?.success, true);
 });
 
+test("lista simples da agenda e de tarefas usa a fala pronta do provider", async t => {
+    t.mock.method(ultronToolRegistry, "execute", async (name: string) => ({
+        success: true, status: "confirmed" as const, message: "Consulta concluída", speech: `Lista de ${name}.`,
+    }));
+    const router = new FastIntentRouter(parseDirectAutomationCommand);
+    const agenda = await router.execute("Ultron, o que tenho na agenda amanhã?");
+    const tasks = await router.execute("Ultron, liste minhas tarefas.");
+    assert.equal(agenda?.needsInterpretation, false);
+    assert.equal(agenda?.response, "Lista de calendar.list.");
+    assert.equal(tasks?.needsInterpretation, false);
+    assert.equal(tasks?.response, "Lista de task.list.");
+});
+
 test("entende PIN da Android TV em algarismos ou palavras", () => {
     assert.equal(extractTelevisionPairingCode("código 1 2 3 4 5 6"), "123456");
     assert.equal(extractTelevisionPairingCode("pin um dois três quatro cinco seis"), "123456");
@@ -59,6 +72,37 @@ test("planeja Gmail, Tasks e Calendar localmente sem acessar providers", () => {
     const event = router.planActions("Marque uma reunião com João amanhã às 15h")[0];
     assert.equal(event?.name, "calendar.create");
     assert.equal(event?.input.checkConflicts, true);
+});
+
+test("preserva automação email para tarefa como uma regra persistente", () => {
+    const router = new FastIntentRouter(parseDirectAutomationCommand);
+    const actions = router.planActions(
+        "Quando chegar um email do GitHub e crie uma tarefa para verificar o workflow e me avisa",
+    );
+
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0]?.name, "automation.createEmailTaskWatch");
+    assert.equal(
+        (actions[0]?.input.createTask as { title?: string })?.title,
+        "Verificar o workflow",
+    );
+    assert.deepEqual(
+        router.planActions(
+            "Quando chegar um email do GitHub, crie uma tarefa para verificar e me avisa e me diga uma piada",
+        ),
+        [],
+    );
+});
+
+test("preserva agenda para app como uma única regra persistente", () => {
+    const router = new FastIntentRouter(parseDirectAutomationCommand);
+    const actions = router.planActions(
+        "Me avisa quinze minutos antes das reuniões e abre o Teams",
+    );
+
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0]?.name, "automation.createCalendarAppReminder");
+    assert.deepEqual(actions[0]?.input.openApplication, { application: "Teams" });
 });
 
 test("mantém ordem contextual em email seguido de tarefa", () => {

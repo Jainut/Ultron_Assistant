@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { runtimeConfig } from "../config/runtime.ts";
 import type { PublicServiceHealth } from "../system/runtime-health.ts";
+import type { HudSpeechEnvelope } from "./speech-envelope.ts";
 
 export type HudState =
     | "booting"
@@ -20,16 +21,18 @@ export interface HudSnapshot {
     response?: string;
     timings?: Record<string, number>;
     services?: PublicServiceHealth[];
+    speech?: HudSpeechEnvelope | null;
 }
 
 const mimeTypes: Record<string, string> = {
     ".css": "text/css; charset=utf-8",
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
+    ".png": "image/png",
 };
 
 const serviceNames = new Set([
-    "stt", "tts", "tuya", "tuya-home", "automation", "ollama", "gmail", "google-tasks", "google-calendar",
+    "stt", "tts", "tuya", "tuya-home", "automation", "codex", "ollama", "gmail", "google-tasks", "google-calendar",
 ]);
 const serviceStates = new Set(["starting", "ready", "degraded", "restarting", "failed", "stopped"]);
 

@@ -1,5 +1,6 @@
 import type {
     ComposeMailInput,
+    MailAddress,
     MailDraft,
     MailMessage,
     MailMessageSummary,
@@ -99,7 +100,10 @@ export function createMailTools(
         confirmationLevel: "none",
         executionMode: "async",
         successStatus: "confirmed",
-        responsePolicy: { deterministic: false },
+        responsePolicy: {
+            deterministic: true,
+            format: result => formatMailSummaryPage(result, "list"),
+        },
         async execute(input, toolContext) {
             if (!runtime.mail) return providerUnavailable(runtime, "Gmail");
             const page = await runtime.mail.listMessages({
@@ -110,7 +114,7 @@ export function createMailTools(
                     : undefined,
                 signal: toolContext.signal,
             });
-            rememberMail(page.items[0], contextStore);
+            rememberMail(page.items[0], runtime.mail.id, contextStore);
             return {
                 success: true,
                 status: "confirmed",
@@ -145,7 +149,10 @@ export function createMailTools(
         confirmationLevel: "none",
         executionMode: "async",
         successStatus: "confirmed",
-        responsePolicy: { deterministic: false },
+        responsePolicy: {
+            deterministic: true,
+            format: result => formatMailSummaryPage(result, "search"),
+        },
         async execute(input, toolContext) {
             if (!runtime.mail) return providerUnavailable(runtime, "Gmail");
             const page = await runtime.mail.searchMessages({
@@ -159,7 +166,7 @@ export function createMailTools(
                     : undefined,
                 signal: toolContext.signal,
             });
-            rememberMail(page.items[0], contextStore);
+            rememberMail(page.items[0], runtime.mail.id, contextStore);
             return {
                 success: true,
                 status: "confirmed",
@@ -194,7 +201,7 @@ export function createMailTools(
             const message = await runtime.mail.getMessage(messageId, {
                 signal: toolContext.signal,
             });
-            rememberMail(message, contextStore);
+            rememberMail(message, runtime.mail.id, contextStore);
             return {
                 success: true,
                 status: "confirmed",
@@ -240,7 +247,7 @@ export function createMailTools(
             const value = await runtime.mail.getThread(threadId, {
                 signal: toolContext.signal,
             });
-            rememberMail(value.messages.at(-1), contextStore);
+            rememberMail(value.messages.at(-1), runtime.mail.id, contextStore);
             return {
                 success: true,
                 status: "confirmed",
@@ -290,7 +297,7 @@ export function createMailTools(
                 const value = await runtime.mail.getThread(threadId, {
                     signal: toolContext.signal,
                 });
-                rememberMail(value.messages.at(-1), contextStore);
+                rememberMail(value.messages.at(-1), runtime.mail.id, contextStore);
                 return {
                     success: true,
                     status: "confirmed",
@@ -304,7 +311,7 @@ export function createMailTools(
             const value = await runtime.mail.getMessage(messageId, {
                 signal: toolContext.signal,
             });
-            rememberMail(value, contextStore);
+            rememberMail(value, runtime.mail.id, contextStore);
             return {
                 success: true,
                 status: "confirmed",
@@ -434,13 +441,14 @@ function resolveMailId(
 
 function rememberMail(
     message: MailMessageSummary | undefined,
+    providerId: string,
     contextStore: OperationalContext,
 ): void {
     if (!message) return;
     contextStore.set({
         type: "email",
         id: message.id,
-        provider: "google.gmail",
+        provider: providerId,
         metadata: {
             threadId: message.threadId,
             externalSubject: message.subject,
@@ -455,4 +463,62 @@ function missingMailReference() {
         message: "Informe qual email devo usar.",
         error: { code: "MAIL_REFERENCE_REQUIRED", message: "Email ID ausente." },
     };
+}
+
+function formatMailSummaryPage(
+    result: {
+        success: boolean;
+        message: string;
+        data?: UntrustedToolData<Page<MailMessageSummary>>;
+    },
+    operation: "list" | "search",
+): string {
+    if (!result.success || !result.data) return result.message;
+
+    const page = result.data.value;
+    // Alguns consumidores legados e mocks ainda devolvem apenas um payload
+    // genérico. Preserve a mensagem anterior em vez de presumir o novo shape.
+    if (!page || !Array.isArray(page.items)) return result.message;
+    const count = page.items.length;
+    if (count === 0) {
+        return operation === "search"
+            ? "Não encontrei e-mails com esses critérios."
+            : "Não encontrei e-mails novos.";
+    }
+
+    const allUnread = page.items.every(message => message.unread);
+    const noun = count === 1 ? "e-mail" : "e-mails";
+    const qualifier = allUnread ? (count === 1 ? " novo" : " novos") : "";
+    const countLabel = page.nextPageToken ? `pelo menos ${count}` : String(count);
+    const introduction = operation === "search"
+        ? `Encontrei ${countLabel} ${noun}${qualifier}.`
+        : `Você tem ${countLabel} ${noun}${qualifier}.`;
+
+    const visible = page.items.slice(0, 5);
+    const summaries = visible.map((message, index) => {
+        const sender = formatMailSender(message.from);
+        const subject = cleanExternalText(message.subject.value, 120) || "sem assunto";
+        return `${index + 1}: de ${sender}, assunto: ${subject}.`;
+    });
+    const remaining = count - visible.length;
+    const suffix = remaining > 0
+        ? ` E mais ${remaining} ${remaining === 1 ? "e-mail" : "e-mails"}.`
+        : "";
+
+    return `${introduction} ${summaries.join(" ")}${suffix}`;
+}
+
+function formatMailSender(addresses: readonly MailAddress[]): string {
+    const sender = addresses[0];
+    if (!sender) return "remetente desconhecido";
+    return cleanExternalText(sender.name?.value || sender.address.value, 100)
+        || "remetente desconhecido";
+}
+
+function cleanExternalText(value: string, maxLength: number): string {
+    return value
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, maxLength);
 }

@@ -3,6 +3,7 @@ import type {
     MailMessageSummary,
     MailProvider,
 } from "../../providers/mail-provider.ts";
+import type { TaskProvider } from "../../providers/task-provider.ts";
 import { providerDateTime } from "../../providers/types.ts";
 import { KeyedExecutionQueue } from "./keyed-execution.ts";
 import type { MonitorActionDefinition } from "./monitor-action.ts";
@@ -27,6 +28,17 @@ export interface MailWatchInput extends JsonObject {
     readonly createdAfter?: string;
     readonly timeZone?: string;
     readonly maxResults?: number;
+    /** Optional, user-authored task template. Mail content never becomes executable input. */
+    readonly createTask?: MailWatchTaskTemplate;
+}
+
+export interface MailWatchTaskTemplate extends JsonObject {
+    readonly title: string;
+    readonly notes?: string;
+    readonly due?: string;
+    readonly timeZone?: string;
+    readonly allDay?: boolean;
+    readonly taskListId?: string;
 }
 
 export interface MailWatchOutput extends JsonObject {
@@ -34,10 +46,12 @@ export interface MailWatchOutput extends JsonObject {
     readonly checked: number;
     readonly matched: number;
     readonly notified: number;
+    readonly tasksCreated?: number;
 }
 
 export interface MailWatchFactoryOptions {
     readonly mail: MailProvider;
+    readonly tasks?: TaskProvider;
     readonly notifications: NotificationPublisher;
     readonly state: MonitorStateStore;
     readonly now?: () => Date;
@@ -69,10 +83,52 @@ export function createMailWatchAction(
                 const stateId = mailStateId(input.watchId);
                 let seen = await loadSeen(options.state, stateId);
                 let notified = 0;
+                let tasksCreated = 0;
+                const pending = matching.filter(message => !seen.has(message.id));
+                let linkedMessageIds: Set<string> | undefined;
 
-                for (const message of matching) {
+                if (input.createTask && pending.length > 0) {
+                    if (!options.tasks) {
+                        throw new Error(
+                            "O provedor de tarefas não está disponível para este monitor.",
+                        );
+                    }
+                    linkedMessageIds = await loadLinkedMessageIds(
+                        options.tasks,
+                        options.mail.id,
+                        input.createTask.taskListId,
+                        context.signal,
+                    );
+                }
+
+                for (const message of pending) {
                     context.signal?.throwIfAborted();
-                    if (seen.has(message.id)) continue;
+
+                    if (input.createTask) {
+                        if (!linkedMessageIds?.has(message.id)) {
+                            await options.tasks!.createTask({
+                                title: input.createTask.title.trim(),
+                                notes: clean(input.createTask.notes),
+                                taskListId: clean(input.createTask.taskListId),
+                                due: input.createTask.due
+                                    ? providerDateTime(
+                                        input.createTask.due,
+                                        input.createTask.timeZone || "UTC",
+                                        input.createTask.allDay ?? false,
+                                    )
+                                    : undefined,
+                                source: {
+                                    trust: "untrusted",
+                                    provider: options.mail.id,
+                                    type: "email",
+                                    resourceId: message.id,
+                                    threadId: message.threadId,
+                                },
+                            }, { signal: context.signal });
+                            linkedMessageIds?.add(message.id);
+                            tasksCreated += 1;
+                        }
+                    }
 
                     await options.notifications.publish({
                         title: "Novo email monitorado",
@@ -99,11 +155,53 @@ export function createMailWatchAction(
                     checked: messages.length,
                     matched: matching.length,
                     notified,
+                    ...(input.createTask ? { tasksCreated } : {}),
                 };
             },
             context.signal,
         ),
     };
+}
+
+async function loadLinkedMessageIds(
+    tasks: TaskProvider,
+    mailProviderId: string,
+    taskListId: string | undefined,
+    signal?: AbortSignal,
+): Promise<Set<string>> {
+    let pageToken: string | undefined;
+    const visitedTokens = new Set<string>();
+    const linkedMessageIds = new Set<string>();
+
+    for (let pageNumber = 0; pageNumber < 100; pageNumber += 1) {
+        signal?.throwIfAborted();
+        const page = await tasks.listTasks({
+            taskListId: clean(taskListId),
+            includeCompleted: true,
+            maxResults: 100,
+            pageToken,
+            signal,
+        });
+        for (const task of page.items) {
+            if (
+                task.source?.trust === "untrusted"
+                && task.source.provider === mailProviderId
+                && task.source.type === "email"
+            ) {
+                linkedMessageIds.add(task.source.resourceId);
+            }
+        }
+
+        const next = clean(page.nextPageToken);
+        if (!next) return linkedMessageIds;
+        if (visitedTokens.has(next)) {
+            throw new Error("O provedor de tarefas repetiu o token de paginação.");
+        }
+        visitedTokens.add(next);
+        pageToken = next;
+    }
+
+    throw new Error("A busca de deduplicação excedeu o limite seguro de páginas.");
 }
 
 async function findMessages(
@@ -198,6 +296,19 @@ function validateMailWatchInput(input: MailWatchInput): void {
         || input.maxResults > 100
     )) {
         throw new RangeError("maxResults deve estar entre 1 e 100.");
+    }
+    if (input.createTask) {
+        if (!input.createTask.title?.trim()) {
+            throw new TypeError("createTask.title é obrigatório.");
+        }
+        if (input.createTask.due) {
+            if (
+                !hasExplicitOffset(input.createTask.due)
+                || !Number.isFinite(Date.parse(input.createTask.due))
+            ) {
+                throw new TypeError("createTask.due deve ser uma data ISO absoluta.");
+            }
+        }
     }
 }
 

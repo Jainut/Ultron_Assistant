@@ -11,6 +11,7 @@ import type {
 import type { Page } from "../../providers/types.ts";
 import type { ExternalSourceReference } from "../../providers/types.ts";
 import type { ToolDefinition } from "../tool.ts";
+import { externalDisplayText } from "../../personal-automation/monitors/notification-publisher.ts";
 import {
     clampLimit,
     explicitConfirmation,
@@ -113,6 +114,7 @@ export function createTaskTools(
                 success: true,
                 status: "confirmed",
                 message: `${page.items.length} tarefa(s) consultada(s).`,
+                speech: formatTaskPage(page),
                 data: untrustedToolData(page),
             };
         },
@@ -403,6 +405,21 @@ export function createTaskTools(
     };
 
     return [list, search, get, create, update, complete, remove] as const;
+}
+
+function formatTaskPage(page: Page<ProviderTask>): string {
+    if (!page.items.length) return "Não encontrei tarefas nessa lista.";
+    const tasks = page.items.slice(0, 4).map(task => {
+        const title = externalDisplayText(task.title.value, 90) || "Tarefa sem título";
+        return task.status === "completed" ? `${title}, concluída.` : `${title}.`;
+    });
+    return [
+        page.nextPageToken
+            ? "Encontrei tarefas. A consulta tem outras páginas."
+            : page.items.length === 1 ? "Encontrei uma tarefa." : `Encontrei ${page.items.length} tarefas.`,
+        ...tasks,
+        ...(page.items.length > tasks.length ? ["Li as quatro primeiras."] : []),
+    ].join(" ");
 }
 
 function resolveTaskId(

@@ -1,4 +1,10 @@
 import type { FetchTransport } from "../../security/oauth2-desktop.ts";
+import {
+    decodeCalendarSource,
+    encodeCalendarSource,
+    googleCalendarEventId,
+    sameCalendarSource,
+} from "../calendar-source.ts";
 import type {
     CalendarEvent,
     CalendarProvider,
@@ -9,6 +15,7 @@ import type {
 } from "../calendar-provider.ts";
 import {
     ProviderConflictError,
+    ProviderError,
     ProviderValidationError,
     requireUserConfirmation,
     type ProviderHealth,
@@ -51,7 +58,12 @@ interface GoogleCalendarEventResource {
     htmlLink?: string;
     recurringEventId?: string;
     transparency?: string;
+    extendedProperties?: {
+        private?: Record<string, string>;
+    };
 }
+
+const SOURCE_PROPERTY = "ultronSource";
 
 interface GoogleCalendarEventsResource {
     items?: GoogleCalendarEventResource[];
@@ -163,6 +175,8 @@ export class GoogleCalendarProvider implements CalendarProvider {
     ): Promise<CalendarEvent> {
         this.validateEventInput(input);
         const calendarId = this.calendarId(input.calendarId);
+        const existing = await this.findExistingSourceEvent(input, calendarId, context);
+        if (existing) return existing;
         if (input.checkConflicts !== false && !input.allowConflicts) {
             const conflicts = await this.findConflicts(
                 input.start,
@@ -179,15 +193,26 @@ export class GoogleCalendarProvider implements CalendarProvider {
             }
         }
 
-        const resource = await this.api.request<GoogleCalendarEventResource>(
-            `calendars/${encodeURIComponent(calendarId)}/events`,
-            {
-                method: "POST",
-                body: this.eventWriteBody(input),
-                signal: context?.signal,
-            },
-        );
-        return this.parseEvent(resource, calendarId);
+        try {
+            const resource = await this.api.request<GoogleCalendarEventResource>(
+                `calendars/${encodeURIComponent(calendarId)}/events`,
+                {
+                    method: "POST",
+                    body: this.eventWriteBody(input),
+                    signal: context?.signal,
+                },
+            );
+            const event = this.parseEvent(resource, calendarId);
+            return input.source && !event.source ? { ...event, source: input.source } : event;
+        } catch (error) {
+            // A concurrent retry can win after the initial lookup. The stable
+            // Google event ID turns the second POST into a safe read-back.
+            if (input.source && error instanceof ProviderError && error.code === "conflict") {
+                const duplicate = await this.findExistingSourceEvent(input, calendarId, context);
+                if (duplicate) return duplicate;
+            }
+            throw error;
+        }
     }
 
     async updateEvent(
@@ -357,11 +382,13 @@ export class GoogleCalendarProvider implements CalendarProvider {
                 ? { htmlLink: untrustedText(resource.htmlLink, this.id, id, "htmlLink") }
                 : {}),
             recurringEventId: resource.recurringEventId,
+            source: decodeCalendarSource(resource.extendedProperties?.private?.[SOURCE_PROPERTY]),
         };
     }
 
     private eventWriteBody(input: CreateCalendarEventInput): Record<string, unknown> {
         return {
+            ...(input.source ? { id: googleCalendarEventId(input.source) } : {}),
             summary: input.summary,
             ...(input.description !== undefined ? { description: input.description } : {}),
             ...(input.location !== undefined ? { location: input.location } : {}),
@@ -370,7 +397,39 @@ export class GoogleCalendarProvider implements CalendarProvider {
             ...(input.attendees
                 ? { attendees: input.attendees.map(email => ({ email })) }
                 : {}),
+            ...(input.source
+                ? {
+                    extendedProperties: {
+                        private: { [SOURCE_PROPERTY]: encodeCalendarSource(input.source) },
+                    },
+                }
+                : {}),
         };
+    }
+
+    private async findExistingSourceEvent(
+        input: CreateCalendarEventInput,
+        calendarId: string,
+        context?: ProviderRequestContext,
+    ): Promise<CalendarEvent | undefined> {
+        if (!input.source) return undefined;
+        try {
+            const resource = await this.getEventResource(
+                googleCalendarEventId(input.source),
+                calendarId,
+                context,
+            );
+            const event = this.parseEvent(resource, calendarId);
+            if (sameCalendarSource(event.source, input.source)) return event;
+            throw new ProviderConflictError(
+                this.id,
+                "O identificador idempotente já pertence a outra origem.",
+                [event],
+            );
+        } catch (error) {
+            if (error instanceof ProviderError && error.code === "not_found") return undefined;
+            throw error;
+        }
     }
 
     private validateEventInput(input: CreateCalendarEventInput): void {

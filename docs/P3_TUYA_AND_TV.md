@@ -7,9 +7,10 @@
   tanto para transporte local quanto Cloud.
 - TinyTuya instalado (1.20.0) mantém socket local persistente, configuração e
   identificação da lâmpada. Não há probe TCP ou `detect_bulb()` a cada comando.
-- Falha local abre cooldown de 60 s antes da próxima tentativa local; durante
-  esse período usa Cloud, preservando token/cliente. Apenas operações idempotentes
-  da lâmpada podem usar fallback; toggles não são repetidos.
+- O padrão é LAN, com a chave já pareada, sem assinatura. Se o IP salvo falhar,
+  escuta anúncios pelo ID conhecido por até 4 s e reutiliza o novo endereço.
+- No modo `auto`, falha local habilita fallback Cloud e cooldown de 60 s.
+  Apenas operações idempotentes são repetidas; nunca toggles.
 - Comandos de outros dispositivos Tuya usam outro worker da mesma abstração:
   a listagem Cloud não bloqueia a fila interativa da lâmpada. Capabilities de
   liga/desliga são cacheadas; toggle sem estado conhecido é recusado.
@@ -32,7 +33,8 @@
 
 - `ULTRON_TUYA_CONFIRM_COMMANDS=1`: exige readback síncrono nas alterações da
   lâmpada. Padrão rápido mantém resposta otimista após aceitação.
-- `ULTRON_TUYA_SKIP_LOCAL=1`: mantém transporte Cloud explicitamente escolhido.
+- `ULTRON_LIGHT_TRANSPORT=auto`: permite fallback Cloud; o padrão é LAN.
+- `ULTRON_TUYA_SKIP_LOCAL=1`: seleciona Cloud apenas se `auto` estiver habilitado.
 - `ULTRON_TUYA_TIMEOUT_MS`: deadline total de fila+chamada (padrão 15 s, limitado
   a 500–60000 ms). Timeout não causa replay de mutação.
 - `ULTRON_TUYA_LEGACY_PROCESS=1`: fallback explícito ao fluxo anterior por processo.

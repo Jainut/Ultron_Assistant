@@ -8,8 +8,9 @@ import type {
     UpdateCalendarEventInput,
 } from "../../providers/calendar-provider.ts";
 import type { PersonalProviderRuntime } from "../../providers/personal-provider-runtime.ts";
-import type { Page } from "../../providers/types.ts";
+import type { ExternalSourceReference, Page } from "../../providers/types.ts";
 import type { ToolDefinition } from "../tool.ts";
+import { externalDisplayText } from "../../personal-automation/monitors/notification-publisher.ts";
 import {
     clampLimit,
     explicitConfirmation,
@@ -53,6 +54,9 @@ export interface CalendarCreateInput {
     attendees?: string[];
     checkConflicts?: boolean;
     allowConflicts?: boolean;
+    useActiveEmail?: boolean;
+    sourceEmailId?: string;
+    sourceThreadId?: string;
 }
 
 export interface CalendarUpdateInput {
@@ -96,6 +100,12 @@ const eventProperties = {
     attendees: { type: "array", items: { type: "string" } },
     checkConflicts: { type: "boolean" },
     allowConflicts: { type: "boolean" },
+    useActiveEmail: {
+        type: "boolean",
+        description: "Vincula o evento ao email ativo como origem externa e ativa idempotência.",
+    },
+    sourceEmailId: { type: "string" },
+    sourceThreadId: { type: "string" },
 } as const;
 
 export function createCalendarTools(
@@ -136,6 +146,7 @@ export function createCalendarTools(
                 success: true,
                 status: "confirmed",
                 message: `${page.items.length} evento(s) consultado(s).`,
+                speech: formatCalendarPage(page, runtime.calendar.id),
                 data: untrustedToolData(page),
             };
         },
@@ -241,7 +252,7 @@ export function createCalendarTools(
     > = {
         name: "calendar.create",
         aliases: ["create_calendar_event", "google_calendar.create"],
-        description: "Cria evento, verificando conflitos por padrão.",
+        description: "Cria evento, verificando conflitos por padrão. Pode vinculá-lo ao email ativo sem executar conteúdo externo.",
         category: "calendar",
         inputSchema: {
             type: "object",
@@ -253,6 +264,11 @@ export function createCalendarTools(
         confirmationLevel: "none",
         executionMode: "async",
         successStatus: "confirmed",
+        serializeKey: input => input.sourceEmailId
+            ? `calendar:email:${input.sourceEmailId}`
+            : input.useActiveEmail
+                ? "calendar:active-email"
+                : "calendar:create",
         responsePolicy: {
             deterministic: true,
             format: result => result.success ? "Evento criado." : result.message,
@@ -269,6 +285,7 @@ export function createCalendarTools(
                 attendees: input.attendees,
                 checkConflicts: input.checkConflicts,
                 allowConflicts: input.allowConflicts,
+                source: emailSourceReference(input, contextStore),
             };
             const event = await runtime.calendar.createEvent(createInput, {
                 signal: toolContext.signal,
@@ -390,6 +407,38 @@ export function createCalendarTools(
     return [list, search, checkConflicts, create, update, cancel] as const;
 }
 
+function formatCalendarPage(page: Page<CalendarEvent>, provider: string): string {
+    if (!page.items.length) return "Não encontrei compromissos nesse período.";
+    const events = page.items.slice(0, 4).map(event => {
+        const title = externalDisplayText(event.summary.value, 90) || "Evento sem título";
+        return `${formatCalendarStart(event, provider)}: ${title}.`;
+    });
+    const count = page.items.length;
+    return [
+        page.nextPageToken
+            ? "Encontrei compromissos. A consulta tem outras páginas."
+            : count === 1 ? "Encontrei um compromisso." : `Encontrei ${count} compromissos.`,
+        ...events,
+        ...(count > events.length ? ["Li os quatro primeiros."] : []),
+    ].join(" ");
+}
+
+function formatCalendarStart(event: CalendarEvent, provider: string): string {
+    const { start } = event;
+    // Google stores all-day dates at UTC midnight. Graph uses local midnight.
+    const timeZone = start.allDay && provider === "google.calendar" ? "UTC" : start.timeZone;
+    try {
+        const date = new Intl.DateTimeFormat("pt-BR", {
+            timeZone, day: "numeric", month: "long",
+            ...(start.allDay ? {} : { hour: "numeric", minute: "2-digit" }),
+        }).format(start.date);
+        return start.allDay ? `${date}, o dia inteiro` : date;
+    } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        return "Horário indisponível";
+    }
+}
+
 function resolveEventId(
     requested: string | undefined,
     contextStore: OperationalContext,
@@ -410,8 +459,30 @@ function rememberEvent(
         metadata: {
             calendarId: event.calendarId,
             externalSummary: event.summary,
+            ...(event.source ? { source: event.source } : {}),
         },
     });
+}
+
+function emailSourceReference(
+    input: CalendarCreateInput,
+    contextStore: OperationalContext,
+): ExternalSourceReference | undefined {
+    const active = contextStore.get("email");
+    const resourceId = nonEmpty(input.sourceEmailId)
+        ?? (input.useActiveEmail ? active?.id : undefined);
+    if (!resourceId) return undefined;
+
+    const activeThreadId = typeof active?.metadata?.threadId === "string"
+        ? active.metadata.threadId
+        : undefined;
+    return {
+        trust: "untrusted",
+        provider: active?.provider ?? "google.gmail",
+        type: "email",
+        resourceId,
+        threadId: nonEmpty(input.sourceThreadId) ?? activeThreadId,
+    };
 }
 
 function missingEventReference() {

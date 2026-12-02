@@ -253,6 +253,29 @@ test("transcrição cancelada/tardia não satisfaz escuta nova nem altera contex
     assert.equal(service.isReady(), true);
 });
 
+test("uma transcrição concluída com erro de reconhecimento não vira prompt da próxima fala", async t => {
+    const first = await audioFixture(t, "first.wav");
+    const second = await audioFixture(t, "second.wav");
+    const prompts: string[] = [];
+    const { service, children } = mockedService(t, {
+        fetch: (async (_input, init) => {
+            if (init?.method !== "POST") return new Response("OK");
+            prompts.push(String((init.body as FormData).get("prompt")));
+            return new Response(prompts.length === 1 ? "frase reconhecida errado" : "apaga as luzes");
+        }) as typeof fetch,
+    });
+    await service.start();
+    const original = service.listen();
+    children[1].send({ type: "audio", path: first });
+    await original;
+    const next = service.listen();
+    children[1].send({ type: "audio", path: second });
+    assert.equal(await next, "apaga as luzes");
+    assert.equal(prompts.length, 2);
+    assert.equal(prompts[1], prompts[0]);
+    assert.ok(!prompts[1].includes("frase reconhecida errado"));
+});
+
 test("inference com timeout cancela HTTP e encerra sessão travada antes de novo startup", async t => {
     const audioPath = await audioFixture(t);
     let requestSignal: AbortSignal | undefined;

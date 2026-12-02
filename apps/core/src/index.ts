@@ -6,11 +6,15 @@ import { applicationResolver } from "./system/application-resolver.ts";
 import { fileSystem } from "./filesystem/file-system-service.ts";
 import { androidTvRemote } from "./automation/android-tv-remote.ts";
 
-import { OllamaService, parseDirectAutomationCommand } from "./ai/ollama.service.ts";
+import { AssistantService, parseDirectAutomationCommand } from "./ai/assistant.service.ts";
+import { CodexModel } from "./ai/codex-model.ts";
+import { CodexUnavailableError } from "./ai/codex-app-server.ts";
 import { TextToSpeechService } from "./speech/text-to-speech.ts";
 import { SpeechToTextService } from "./speech/speech-to-text.ts";
 import { SpeechQueue } from "./speech/speech-queue.ts";
-import { SpeechChunker } from "./speech/speech_chunker.ts";
+import { createResponsiveSpeechChunker } from "./speech/speech_chunker.ts";
+import { readSpeechEnvelope } from "./interface/speech-envelope.ts";
+import type { PlaybackReference } from "./speech/playback-reference.ts";
 import { perf } from "./utils/performance.ts";
 import { HudServer } from "./interface/hud-server.ts";
 import { debugLog } from "./utils/debug.ts";
@@ -23,9 +27,8 @@ import { stopLightService } from "../tools/light.tool.ts";
 import { tuyaCloudClient, tuyaHomeClient } from "./automation/tuya-cloud-client.ts";
 import { personalProviderRuntime } from "./tools/core-tool-registry.ts";
 import { createCoreSupervision, startCoreServices } from "./system/core-supervision.ts";
-import { checkLocalOllamaHealth, publicServiceHealth, runtimeHealthSummary, waitForServiceReady } from "./system/runtime-health.ts";
+import { publicServiceHealth, runtimeHealthSummary, waitForServiceReady } from "./system/runtime-health.ts";
 import { TerminalInput } from "./system/terminal-input.ts";
-import { runtimeConfig } from "./config/runtime.ts";
 import { obsidianIndex } from "./memory/runtime.ts";
 import {
     automationEngine,
@@ -47,7 +50,8 @@ import {
 
 const tts = new TextToSpeechService();
 const stt = new SpeechToTextService();
-const ai = new OllamaService();
+const codex = new CodexModel();
+const ai = new AssistantService(codex);
 const hud = new HudServer();
 const fastRouter = new FastIntentRouter(parseDirectAutomationCommand);
 const lifecycleController = new AbortController();
@@ -61,7 +65,7 @@ const { supervisor, backgroundServices } = createCoreSupervision({
         start: startAutomationRuntime, stop: stopAutomationRuntime,
         isRunning: () => automationEngine.scheduler.isRunning,
     },
-    ollamaHealth: signal => checkLocalOllamaHealth(runtimeConfig.ollamaModel, signal),
+    codex: { health: signal => codex.healthCheck(signal), stop: () => codex.stop() },
     providers: {
         gmail: personalProviderRuntime?.mail,
         "google-tasks": personalProviderRuntime?.tasks,
@@ -91,7 +95,7 @@ let nextNotificationPromise: Promise<NotificationRecord> | null = null;
 let notificationDeliveryDisabled = false;
 const attemptedNotificationIds = new Set<string>();
 let activeNotificationTrust: NotificationTrust | null = null;
-let currentResponseFromMemory = false;
+let currentResponseContainsExternalData = false;
 let interruptedUntrustedNotification = false;
 let activeNotificationDeliveryFailed = false;
 
@@ -188,6 +192,8 @@ function rearmRecoveredVoiceDuringPlayback(): void {
     void ensureListening();
 }
 
+let activeHudSpeech: PlaybackReference | undefined;
+
 const speechQueue =
     new SpeechQueue(
         tts,
@@ -197,6 +203,9 @@ const speechQueue =
                     requestPerformanceTimelines.get(currentRequestId)?.mark("tts_start");
                 }
             },
+            onSynthesisComplete() {
+                if (currentRequestId) requestPerformanceTimelines.get(currentRequestId)?.mark("tts_audio_ready");
+            },
             onFirstPlayback() {
                 if (currentRequestId) {
                     requestPerformanceTimelines.get(currentRequestId)?.mark("audio_start");
@@ -205,7 +214,7 @@ const speechQueue =
                 perf.markVoiceStart();
                 hud.update({
                     state: "speaking",
-                    message: "Sintetizando resposta",
+                    message: "Resposta em reprodução",
                 });
 
                 debugLog(
@@ -217,15 +226,23 @@ const speechQueue =
             onPlaybackEnd() {
                 stt.setPlaybackActive(false);
                 if (currentRequestId) {
-                    requestPerformanceTimelines.get(currentRequestId)?.mark("audio_end");
-                    finishRequestTimeline(currentRequestId);
+                    requestPerformanceTimelines.get(currentRequestId)?.mark("audio_end", { overwrite: true });
                 }
             },
             onPlaybackChunkStart(reference) {
+                stt.setPlaybackActive(true);
                 stt.startPlaybackReference(reference);
+                activeHudSpeech = reference;
+                void readSpeechEnvelope(reference.path, reference.startedAtUnixMs).then(speech => {
+                    if (activeHudSpeech === reference && speech) hud.update({ speech });
+                }).catch(() => undefined);
             },
             onPlaybackChunkEnd(reference) {
                 stt.endPlaybackReference(reference);
+                if (activeHudSpeech === reference) {
+                    activeHudSpeech = undefined;
+                    hud.update({ speech: null });
+                }
             },
             onSynthesisError() {
                 if (activeNotificationTrust !== null) {
@@ -260,7 +277,7 @@ stt.onSpeechStart(
             "[VOICE] Interrupção detectada."
         );
 
-        if (activeNotificationTrust === "untrusted-derived" || currentResponseFromMemory) {
+        if (activeNotificationTrust === "untrusted-derived" || currentResponseContainsExternalData) {
             // A primeira transcrição pode ser eco do próprio aviso externo.
             // Ela só interrompe a fala; nunca pode virar uma ação/tool.
             interruptedUntrustedNotification = true;
@@ -396,6 +413,7 @@ async function speak(
     text: string,
 ): Promise<void> {
     currentTurnController?.signal.throwIfAborted();
+    if (currentRequestId) requestPerformanceTimelines.get(currentRequestId)?.mark("response_text_start");
     currentTurnInterrupted = false;
     if (!tts.isReady()) {
         if (activeNotificationTrust !== null) activeNotificationDeliveryFailed = true;
@@ -405,11 +423,46 @@ async function speak(
 
     speechQueue.reset();
 
-    speechQueue.enqueue(
-        text,
-    );
+    const chunker = createResponsiveSpeechChunker();
+    for (const chunk of [...chunker.push(text), ...chunker.flush()]) speechQueue.enqueue(chunk);
 
     await speechQueue.waitUntilIdle();
+}
+
+function prepareVoiceReply(signal: AbortSignal) {
+    currentTurnInterrupted = false;
+    speechQueue.reset();
+    const chunker = createResponsiveSpeechChunker();
+    let response = "";
+    const timeline = currentRequestId ? requestPerformanceTimelines.get(currentRequestId) : undefined;
+    timeline?.mark("model_start");
+    perf.start("AI total");
+    perf.start("AI first token");
+    return {
+        text: () => response,
+        push(delta: string) {
+            signal.throwIfAborted();
+            if (!delta) return;
+            if (!response) {
+                timeline?.mark("model_first_text");
+                timeline?.mark("response_text_start");
+                perf.end("AI first token");
+                process.stdout.write("Ultron> ");
+            }
+            response += delta;
+            lastAssistantSpeech = response;
+            process.stdout.write(delta);
+            hud.update({ response });
+            if (tts.isReady()) for (const chunk of chunker.push(delta)) speechQueue.enqueue(chunk);
+        },
+        async finish() {
+            signal.throwIfAborted();
+            perf.end("AI total");
+            if (response) process.stdout.write("\n");
+            if (tts.isReady()) for (const chunk of chunker.flush()) speechQueue.enqueue(chunk);
+            await speechQueue.waitUntilIdle();
+        },
+    };
 }
 
 let shutdownPromise: Promise<void> | null = null;
@@ -434,6 +487,7 @@ function shutdownServices(): Promise<void> {
         const stops: Array<() => void> = [
             () => stt.stop(),
             () => tts.stop(),
+            () => codex.stop(),
             () => hud.stop(),
             () => stopAutomaticDeviceDiscovery(),
             () => stopLightService(),
@@ -720,7 +774,7 @@ async function main(): Promise<void> {
 
             perf.startRequest();
             currentTurnController = new AbortController();
-            currentResponseFromMemory = false;
+            currentResponseContainsExternalData = false;
             const turnSignal = currentTurnController.signal;
 
 
@@ -879,208 +933,45 @@ async function main(): Promise<void> {
                 turnSignal.throwIfAborted();
 
                 if (fastResult) {
-                    currentResponseFromMemory = fastResult.actions.some(action => action.name.startsWith("memory."));
-                    const response = fastResult.needsInterpretation
-                        ? await ai.interpretToolResults(
-                            command,
-                            fastResult.actions.map((action, index) => ({
-                                name: action.name,
-                                input: action.input,
-                                result: fastResult.results[index],
-                            })),
-                            turnSignal,
-                        )
-                        : fastResult.response;
-                    turnSignal.throwIfAborted();
+                    currentResponseContainsExternalData = fastResult.results.some(result => (
+                        result.data !== null && typeof result.data === "object"
+                        && "trust" in result.data && result.data.trust === "untrusted"
+                    )) || fastResult.actions.some(action => action.name.startsWith("memory."));
+                }
+                let response: string;
+                if (fastResult && !fastResult.needsInterpretation) {
+                    response = fastResult.response;
+                    if (!currentResponseContainsExternalData) ai.rememberExchange(command, response);
                     console.log(`Ultron> ${response}`);
-                    if (!fastResult.needsInterpretation && !currentResponseFromMemory) {
-                        ai.rememberExchange(command, response);
-                    }
                     await speak(response);
-                    hud.update({
-                        state: "listening",
-                        message: "Aguardando comando de voz",
-                        response,
-                    });
-                    perf.endRequest();
-                    continue;
-                }
-
-                if (
-                    ai.usesToolPath(
-                        command
-                    )
-                ) {
-                    currentTurnInterrupted =
-                        false;
-
-                    speechQueue.reset();
-
-
-                    perf.start(
-                        "AI",
-                    );
-
-
-                    const response =
-                        await ai.chat(
-                            command,
-                            turnSignal,
-                            { requestId, conversationId },
-                        );
+                } else {
+                    const output = prepareVoiceReply(turnSignal);
+                    if (fastResult) {
+                        const results = fastResult.actions.map((action, index) => ({
+                            name: action.name, input: action.input, result: fastResult.results[index],
+                        }));
+                        for await (const delta of ai.streamToolResults(command, results, turnSignal)) output.push(delta);
+                        response = output.text().trim() || fastResult.response;
+                    } else if (ai.usesToolPath(command)) {
+                        response = await ai.chat(command, turnSignal, { requestId, conversationId }, delta => {
+                            currentResponseContainsExternalData = true;
+                            output.push(delta);
+                        });
+                        currentResponseContainsExternalData ||= ai.lastResponseFromMemory;
+                    } else {
+                        for await (const delta of ai.chatStream(command, turnSignal)) output.push(delta);
+                        response = output.text().trim();
+                    }
                     turnSignal.throwIfAborted();
-
-
-                    perf.end(
-                        "AI",
-                    );
-
-
-                    console.log(
-                        `Ultron> ${response}`
-                    );
-
-
-                    currentResponseFromMemory = ai.lastResponseFromMemory;
-                    if (tts.isReady()) speechQueue.enqueue(response);
-                    lastAssistantSpeech = response;
-
-                    hud.update({ response });
-
-
-                    await speechQueue
-                        .waitUntilIdle();
-
-                    hud.update({
-                        state: "listening",
-                        message: "Aguardando comando de voz",
-                    });
-
-
-                    perf.endRequest();
-
-                    continue;
+                    if (!output.text()) output.push(response);
+                    await output.finish();
                 }
-
-                currentTurnInterrupted =
-                    false;
-
-                const chunker =
-                    new SpeechChunker();
-
-
-                speechQueue.reset();
-
-
-                let firstToken = true;
-                let streamedResponse = "";
-
-
-                perf.start(
-                    "AI total",
-                );
-
-                perf.start(
-                    "AI first token",
-                );
-
-
-                process.stdout.write(
-                    "Ultron> "
-                );
-
-
-                for await (
-                    const token
-                    of ai.chatStream(
-                        command,
-                        turnSignal,
-                    )
-                ) {
-                    if (
-                        currentTurnInterrupted
-                    ) {
-                        break;
-                    }
-
-
-                    if (
-                        firstToken
-                    ) {
-                        firstToken =
-                            false;
-
-                        perf.end(
-                            "AI first token",
-                        );
-                    }
-
-
-                    process.stdout.write(
-                        token
-                    );
-
-                    streamedResponse += token;
-                    lastAssistantSpeech = streamedResponse;
-                    hud.update({ response: streamedResponse });
-
-
-                    const chunks =
-                        chunker.push(
-                            token
-                        );
-
-
-                    for (
-                        const chunk
-                        of chunks
-                    ) {
-                        if (
-                            currentTurnInterrupted
-                        ) {
-                            break;
-                        }
-
-                        if (tts.isReady()) speechQueue.enqueue(chunk);
-                    }
-                }
-
-                if (
-                    !currentTurnInterrupted
-                ) {
-                    for (
-                        const chunk
-                        of chunker.flush()
-                    ) {
-                        if (tts.isReady()) speechQueue.enqueue(chunk);
-                    }
-                }
-
-
-                perf.end(
-                    "AI total",
-                );
-
-
-                process.stdout.write(
-                    "\n"
-                );
-
-
-                /*
-                 * Se houve interrupção, a queue
-                 * será esvaziada pelo interrupt().
-                 */
-                await speechQueue
-                    .waitUntilIdle();
 
                 hud.update({
                     state: "listening",
                     message: "Aguardando comando de voz",
-                    response: streamedResponse.trim(),
+                    response,
                 });
-
-
                 perf.endRequest();
 
             } catch (error) {
@@ -1100,7 +991,9 @@ async function main(): Promise<void> {
                 // A failed request must not bring down voice, IPC or subsequent
                 // commands. Never replay an action whose outcome is uncertain.
                 await speechQueue.interrupt().catch(() => undefined);
-                const response = "A solicitação falhou. Se uma ação já foi enviada, confira o resultado antes de repetir.";
+                const response = error instanceof CodexUnavailableError
+                    ? `${error.message} Os comandos locais continuam disponíveis.`
+                    : "A solicitação falhou. Se uma ação já foi enviada, confira o resultado antes de repetir.";
                 console.warn(`Ultron> ${response}`);
                 debugLog("[REQUEST] Falha isolada.", { requestId, conversationId });
                 hud.update({ state: "error", message: "Solicitação não concluída", response });

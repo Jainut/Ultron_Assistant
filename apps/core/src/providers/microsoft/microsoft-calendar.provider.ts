@@ -1,4 +1,10 @@
 import type { FetchTransport } from "../../security/oauth2-desktop.ts";
+import {
+    decodeCalendarSource,
+    encodeCalendarSource,
+    microsoftCalendarTransactionId,
+    sameCalendarSource,
+} from "../calendar-source.ts";
 import type {
     CalendarEvent,
     CalendarProvider,
@@ -31,6 +37,7 @@ import {
 
 const PROVIDER_ID = "microsoft.calendar";
 const DEFAULT_CALENDAR_SENTINELS = new Set(["", "primary", "default", "@default"]);
+const SOURCE_PROPERTY_ID = "String {b83f6f52-5a8e-4c20-a930-cfd36f46d193} Name UltronSource";
 
 interface GraphCollection<T> {
     readonly value?: T[];
@@ -59,6 +66,11 @@ interface MicrosoftCalendarEventResource {
     }>;
     readonly webLink?: string;
     readonly seriesMasterId?: string;
+    readonly transactionId?: string;
+    readonly singleValueExtendedProperties?: Array<{
+        readonly id?: string;
+        readonly value?: string;
+    }>;
 }
 
 export interface MicrosoftCalendarProviderOptions {
@@ -162,13 +174,27 @@ export class MicrosoftCalendarProvider implements CalendarProvider {
     ): Promise<CalendarEvent> {
         this.validateEventInput(input);
         const calendarId = this.calendarId(input.calendarId);
-        if (input.checkConflicts !== false && !input.allowConflicts) {
-            const conflicts = await this.findConflicts(
+        if (input.source) {
+            const candidates = await this.eventsInRange(
                 input.start,
                 input.end,
                 calendarId,
                 context,
             );
+            const existing = candidates.find(event => sameCalendarSource(event.source, input.source));
+            if (existing) return existing;
+            if (input.checkConflicts !== false && !input.allowConflicts) {
+                const conflicts = candidates.filter(event => event.status !== "cancelled");
+                if (conflicts.length > 0) {
+                    throw new ProviderConflictError(
+                        this.id,
+                        "O evento conflita com um compromisso existente.",
+                        conflicts,
+                    );
+                }
+            }
+        } else if (input.checkConflicts !== false && !input.allowConflicts) {
+            const conflicts = await this.findConflicts(input.start, input.end, calendarId, context);
             if (conflicts.length > 0) {
                 throw new ProviderConflictError(
                     this.id,
@@ -187,7 +213,8 @@ export class MicrosoftCalendarProvider implements CalendarProvider {
                 signal: context?.signal,
             },
         );
-        return this.parseEvent(resource, calendarId);
+        const event = this.parseEvent(resource, calendarId);
+        return input.source && !event.source ? { ...event, source: input.source } : event;
     }
 
     async updateEvent(
@@ -303,6 +330,7 @@ export class MicrosoftCalendarProvider implements CalendarProvider {
                 endDateTime: options.timeMax.iso,
                 "$top": clamp(options.maxResults ?? 50, 1, 1_000),
                 "$orderby": "start/dateTime",
+                "$expand": `singleValueExtendedProperties($filter=id eq '${SOURCE_PROPERTY_ID}')`,
             },
             headers: graphTimeZoneHeaders(),
             signal: options.signal,
@@ -385,6 +413,11 @@ export class MicrosoftCalendarProvider implements CalendarProvider {
                 ? { htmlLink: untrustedText(resource.webLink, this.id, id, "webLink") }
                 : {}),
             recurringEventId: resource.seriesMasterId,
+            source: decodeCalendarSource(
+                resource.singleValueExtendedProperties
+                    ?.find(property => property.id === SOURCE_PROPERTY_ID)
+                    ?.value,
+            ),
         };
     }
 
@@ -401,7 +434,35 @@ export class MicrosoftCalendarProvider implements CalendarProvider {
             end: serializeMicrosoftDateTime(input.end),
             isAllDay: Boolean(input.start.allDay),
             ...(input.attendees ? { attendees: serializeAttendees(input.attendees) } : {}),
+            ...(input.source
+                ? {
+                    transactionId: microsoftCalendarTransactionId(input.source),
+                    singleValueExtendedProperties: [{
+                        id: SOURCE_PROPERTY_ID,
+                        value: encodeCalendarSource(input.source),
+                    }],
+                }
+                : {}),
         };
+    }
+
+    private async eventsInRange(
+        start: ProviderDateTime,
+        end: ProviderDateTime,
+        calendarId: string,
+        context?: ProviderRequestContext,
+    ): Promise<readonly CalendarEvent[]> {
+        const resource = await this.listEventResources(calendarId, {
+            timeMin: start,
+            timeMax: end,
+            maxResults: 250,
+            includeCancelled: false,
+            signal: context?.signal,
+        });
+        return (resource.value ?? [])
+            .filter(event => !event.isCancelled && event.showAs !== "free")
+            .map(event => this.parseEvent(event, calendarId))
+            .filter(event => overlaps(event.start.date, event.end.date, start.date, end.date));
     }
 
     private eventsPath(calendarId: string): string {

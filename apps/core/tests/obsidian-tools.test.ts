@@ -7,7 +7,11 @@ import { ObsidianIndex } from "../src/memory/obsidian-index.ts";
 import { createObsidianTools } from "../src/tools/memory/obsidian.tools.ts";
 import { ToolRegistry } from "../src/tools/tool-registry.ts";
 import { FastIntentRouter } from "../src/intent/fast-intent-router.ts";
-import { OllamaService, parseDirectAutomationCommand } from "../src/ai/ollama.service.ts";
+import {
+    OllamaService,
+    parseDirectAutomationCommand,
+    serializeToolResultsForInterpretation,
+} from "../src/ai/ollama.service.ts";
 import { untrustedToolData } from "../src/tools/personal/personal-tool-helpers.ts";
 
 test("router mantém busca/título como dado e não os divide em comandos", () => {
@@ -119,6 +123,64 @@ test("resumo não oferece tools e não promove nota/resposta ao histórico de pl
         JSON.stringify(requests[1]?.messages),
         /INJECAO_NA_NOTA|MARCADOR_NAO_CONFIAVEL/,
     );
+});
+
+test("interpretação compacta lotes externos sem perder o envelope untrusted", () => {
+    const repeatedSource = {
+        providerId: "google.gmail",
+        resourceId: "message-with-a-long-resource-id",
+        field: "snippet",
+    };
+    const items = Array.from({ length: 20 }, (_, index) => ({
+        id: `message-${index}`,
+        threadId: `thread-${index}`,
+        subject: {
+            trust: "untrusted",
+            value: `Assunto ${index}`,
+            source: { ...repeatedSource, field: "subject" },
+        },
+        from: [{
+            address: {
+                trust: "untrusted",
+                value: `sender-${index}@example.invalid`,
+                source: { ...repeatedSource, field: "from.address" },
+            },
+        }],
+        receivedAt: {
+            iso: "2026-09-13T12:00:00.000Z",
+            timeZone: "America/Sao_Paulo",
+        },
+        unread: true,
+        labels: ["UNREAD", "INBOX"],
+        snippet: {
+            trust: "untrusted",
+            value: `INJECAO_EXTERNA_${index} ${"x".repeat(900)}`,
+            source: repeatedSource,
+        },
+    }));
+    const serialized = serializeToolResultsForInterpretation([{
+        name: "mail.list",
+        input: { unreadOnly: true },
+        result: {
+            success: true,
+            status: "confirmed",
+            message: "20 emails consultados.",
+            data: untrustedToolData({ items, nextPageToken: "opaque-page-token" }),
+        },
+    }]);
+    const parsed = JSON.parse(serialized) as {
+        trust: string;
+        compacted: boolean;
+        dataOmitted?: boolean;
+        executions: Array<{ result: { data?: { value?: { items?: unknown[] } } } }>;
+    };
+
+    assert.ok(serialized.length <= 7_000);
+    assert.equal(parsed.trust, "untrusted-data-only");
+    assert.equal(parsed.compacted, true);
+    assert.notEqual(parsed.dataOmitted, true);
+    assert.ok((parsed.executions[0]?.result.data?.value?.items?.length ?? 0) < items.length);
+    assert.match(serialized, /INJECAO_EXTERNA_0/);
 });
 
 test("interromper resumo aborta o HTTP e descarta resposta mesmo se transporte ignorar cancelamento", async (t) => {

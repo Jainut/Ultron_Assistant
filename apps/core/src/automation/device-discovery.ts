@@ -1485,6 +1485,11 @@ export async function discoverDevices(force = false, signal?: AbortSignal): Prom
     return registry.scan(force, signal);
 }
 
+/** A status query reads the inventory while the existing background scan runs. */
+export function readDeviceInventory(): Promise<DiscoveredDevice[]> {
+    return registry.list();
+}
+
 export async function isDiscoveredDeviceOnline(
     device: DiscoveredDevice,
     timeoutMs = 350,

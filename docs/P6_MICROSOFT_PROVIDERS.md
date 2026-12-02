@@ -24,7 +24,7 @@ O runtime seleciona mail, tarefas e calendário separadamente:
 | Configuração | Mail | Tarefas | Calendário |
 | --- | --- | --- | --- |
 | somente Google | Gmail | Google Tasks | Google Calendar |
-| somente Microsoft | indisponível | Microsoft To Do | Outlook Calendar |
+| somente Microsoft | Outlook Mail | Microsoft To Do | Outlook Calendar |
 | Google + Microsoft | Gmail | Microsoft To Do | Outlook Calendar |
 
 `ULTRON_TASK_PROVIDER` e `ULTRON_CALENDAR_PROVIDER` aceitam `google` ou
@@ -86,8 +86,8 @@ Referências oficiais:
 
 - A etapa não cria o app no tenant do usuário nem autentica uma conta real sem
   pedido explícito.
-- Microsoft Mail/Outlook Mail ainda não foi adicionado; Gmail permanece o
-  provider de email quando configurado.
+- O Outlook Mail foi acrescentado incrementalmente na P6E. Gmail permanece o
+  provider de email padrão quando Google e Microsoft estão configurados juntos.
 - Busca de tarefas e eventos é filtrada localmente sobre uma página limitada,
   porque os endpoints usados não oferecem a mesma pesquisa textual do Gmail.
 - `parentId` é recusado no adaptador To Do, pois a API v1.0 usada não oferece o
@@ -108,3 +108,8 @@ Validação final da árvore completa: **476/476 testes**, cobertura global de
 **78,93%** em linhas, **77,27%** em branches e **81,45%** em funções. `tsc`,
 UTF-8, build e lint passaram; o lint manteve apenas cinco avisos preexistentes
 fora desta etapa.
+
+## Continuação
+
+A P6E completou a composição Microsoft com Outlook Mail sem alterar os contratos
+das tools. Veja [P6_OUTLOOK_MAIL.md](P6_OUTLOOK_MAIL.md).
