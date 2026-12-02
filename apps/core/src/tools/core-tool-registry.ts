@@ -2,6 +2,7 @@ import type { ActionStatus, ToolResult } from "../../shared/types.ts";
 import { clearTerminal } from "../../tools/clear-terminal.tool.ts";
 import { getTime } from "../../tools/clock.tool.ts";
 import { filesystemTools } from "../../tools/filesystem/filesystem.tools.ts";
+import { textFileTools } from "../../tools/filesystem/text-files.tools.ts";
 import {
     controlHomeDevice,
     controlTelevision,
@@ -204,6 +205,7 @@ export function createCoreToolRegistry(): ToolRegistry {
     registry.register(homeInventoryTool());
 
     for (const tool of filesystemTools) registry.register(tool);
+    for (const tool of textFileTools) registry.register(tool);
     for (const tool of createNotificationTools(notificationCenter) as readonly ToolDefinition<any, any>[]) {
         registry.register(tool);
     }

@@ -14,6 +14,7 @@ import { redactForLog } from "../utils/redaction.ts";
 import { formatToolExecutionResponses } from "../tools/tool-response-formatting.ts";
 import { executeToolPlan, planSerialDependencies } from "../planning/tool-plan-executor.ts";
 import { parseLocalReminder } from "../personal-automation/local-reminder.ts";
+import { textFileIntent } from "./text-file-intent.ts";
 
 type FastAction = {
     name: string;
@@ -228,16 +229,17 @@ export class FastIntentRouter {
     ): "approve" | "cancel" | null {
         if (!this.hasPendingConfirmation(conversationId)) return null;
         const text = normalize(input);
-        if (/^(?:sim|confirmo|confirmado|pode|pode fazer|pode enviar|prossegue|continue|faz isso)$/.test(text)) {
+        if (/^(?:sim|confirme|confirmo|confirmado|pode|pode fazer|pode enviar|prossegue|continue|faz isso)$/.test(text)) {
             return "approve";
         }
-        if (/^(?:nao|para|pare|cancela|cancelar|deixa pra la|esquece|esquece isso|nao faca|melhor nao)$/.test(text)) {
+        if (/^(?:nao|para|pare|cancela|cancele|cancelar|deixa pra la|esquece|esquece isso|nao faca|melhor nao)$/.test(text)) {
             return "cancel";
         }
         return null;
     }
 
     private plan(input: string): FastAction[] {
+        if (textFileIntent(input)) return [];
         const reminder = parseLocalReminder(input);
         if (reminder) {
             return [{ name: "automation.createLocalReminder", input: { ...reminder }, category: "automation", confidence: 1 }];

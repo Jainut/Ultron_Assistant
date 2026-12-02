@@ -358,6 +358,20 @@ desconhecido, `ligar`/`desligar` não enviam um toggle às cegas. Os limites de
 confirmação e os testes offline estão em [P3: Tuya e TV](docs/P3_TUYA_AND_TV.md)
 e [P3: inventário e descoberta](docs/P3_HOME_DISCOVERY.md).
 
+### Criar e editar arquivos por voz
+
+- “Cria um código em Python que calcula a média de três números e salva em
+  Documentos.” O Ultron grava um arquivo novo e fala o nome e a pasta, sem ditar
+  nem executar o código.
+- “Edita o arquivo media.py em Documentos para aceitar cinco números.”
+  Informe o nome exato com a extensão. O Ultron usa o conteúdo do arquivo para
+  preparar a edição com a IA e aguarda “confirme” ou “cancele”. Se o original
+  mudar enquanto isso, ele não substitui a versão nova.
+
+O fluxo aceita arquivos de texto UTF-8 de até 7.000 bytes no workspace, em
+Documentos, Downloads, Área de Trabalho e nas pastas adicionais de
+`ULTRON_SEARCH_ROOTS`. Criar um arquivo nunca sobrescreve um existente.
+
 ## Serviços esperados
 
 O CMD já aceita comandos enquanto STT/TTS carregam. No terminal interativo da
